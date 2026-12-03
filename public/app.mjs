@@ -1,8 +1,8 @@
 import { CARD_TYPES, TOTAL_CARDS, STORAGE_KEY, newGame, isValidState, readingOrder, performAction } from './game.mjs';
-import { RoomClient } from './room-client.mjs';
+import { RoomClient, parseRoomCode, roomLabel } from './room-client.mjs';
 
 const $ = (id) => document.getElementById(id);
-const icon = (name, className = 'small-icon') => `<svg class="${className}" aria-hidden="true"><use href="/assets/sprites.svg#${name}"/></svg>`;
+const icon = (name, className = 'small-icon') => `<svg class="${className}" aria-hidden="true"><use href="./assets/sprites.svg#${name}"/></svg>`;
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const selected = new Set();
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -11,6 +11,7 @@ let state;
 let busy = false;
 let restoring = true;
 let connected = false;
+let connectionMessage = '';
 let displayedRoom = null;
 let remoteRevision = null;
 let undoSnapshot;
@@ -28,7 +29,8 @@ state = localState;
 
 const roomClient = new RoomClient({
   onState: receiveRoom,
-  onConnection: (value) => { connected = value; renderRoom(); updateActionButtons(); },
+  onConnection: (value, message) => { connected = value; connectionMessage = message; renderRoom(); updateActionButtons(); },
+  onError: (message) => toast(message),
   onClosed: (message) => {
     connected = false; displayedRoom = null; remoteRevision = null; restoring = false;
     state = localState; selected.clear(); undoSnapshot = undefined;
@@ -38,7 +40,7 @@ const roomClient = new RoomClient({
 });
 const inRoom = () => !!roomClient.session;
 const isHost = () => !inRoom() || roomClient.snapshot?.self.role === 'host';
-const canOperate = () => !restoring && isHost() && (!inRoom() || connected);
+const canOperate = () => !restoring && isHost();
 
 function persist() {
   if (inRoom()) return;
@@ -149,10 +151,10 @@ function renderRoom() {
   $('room-active-actions').hidden = !active;
   $('room-banner').hidden = !active;
   if (!active) return;
-  $('header-room-code').textContent = `房间 ${roomClient.session.code}`;
-  $('room-number').textContent = `房间 ${roomClient.session.code}`;
+  $('header-room-code').textContent = `房间 ${roomLabel(roomClient.session.code)}`;
+  $('room-number').textContent = `房间 ${roomLabel(roomClient.session.code)}`;
   $('room-role').textContent = isHost() ? '游戏主持人' : '玩家';
-  $('room-connection').textContent = connected ? '● 已连接' : '○ 正在重连…';
+  $('room-connection').textContent = connectionMessage || '○ 正在连接…';
   $('room-connection').classList.toggle('reconnecting', !connected);
   $('save-status').textContent = connected ? '房间牌局实时同步' : '连接恢复后继续同步';
   $('invite-button').hidden = !isHost();
@@ -205,7 +207,7 @@ function confirmAction(title, copy, label, action) {
 }
 function roomForm(mode, code = '') {
   const create = mode === 'create';
-  openModal(`<h2 class="modal-title" id="modal-title">${create ? '创建一桌，共享快乐' : '加入朋友的番茄桌'}</h2><p class="modal-copy">${create ? '你将成为游戏主持人，当前桌面会带入房间。其他玩家只能观看牌局和退出房间。' : '输入 6 位房间号，和朋友看同一桌牌。牌局由游戏主持人操作。'}</p><form id="room-form" data-mode="${mode}">${!create ? `<label class="room-field">房间号<input id="room-code-input" name="code" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" required placeholder="6 位房间号" value="${escapeHtml(code)}"></label>` : ''}<label class="room-field">你的昵称<input id="room-name-input" name="name" maxlength="16" autocomplete="nickname" placeholder="${create ? '游戏主持人' : '玩家'}"></label><p class="room-form-error" id="room-form-error" role="alert"></p><div class="modal-actions"><button type="button" class="secondary-button" data-modal="cancel">取消</button><button class="primary-button" type="submit">${create ? '创建房间' : '加入房间'}${icon('arrow')}</button></div></form>`);
+  openModal(`<h2 class="modal-title" id="modal-title">${create ? '创建一桌，共享快乐' : '加入朋友的番茄桌'}</h2><p class="modal-copy">${create ? '你将成为游戏主持人，当前桌面会带入房间。其他玩家只能观看牌局和退出房间。' : '粘贴朋友发来的邀请链接或完整房间码，即可观看同一桌牌。请让房主保持游戏页面打开。'}</p><form id="room-form" data-mode="${mode}">${!create ? `<label class="room-field">邀请链接或完整房间码<input id="room-code-input" name="code" autocomplete="off" spellcheck="false" maxlength="2048" required placeholder="粘贴邀请链接或完整房间码" value="${escapeHtml(code)}"></label>` : ''}<label class="room-field">你的昵称<input id="room-name-input" name="name" maxlength="16" autocomplete="nickname" placeholder="${create ? '游戏主持人' : '玩家'}"></label><p class="room-form-error" id="room-form-error" role="alert"></p><div class="modal-actions"><button type="button" class="secondary-button" data-modal="cancel">取消</button><button class="primary-button" type="submit">${create ? '创建房间' : '加入房间'}${icon('arrow')}</button></div></form>`);
   $(create ? 'room-name-input' : 'room-code-input').focus();
 }
 function inviteLink() { return `${location.origin}${location.pathname}${location.search}#room=${roomClient.session.code}`; }
@@ -216,18 +218,21 @@ $('modal').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (busy || inRoom()) return;
   const form = event.target; const name = form.elements.name.value.trim();
+  const errorMessage = form.querySelector('#room-form-error');
   busy = true; updateActionButtons(); form.querySelector('[type="submit"]').disabled = true;
+  errorMessage.textContent = form.dataset.mode === 'create' ? '正在准备房间…' : '正在连接房主，请稍候…';
   try {
     if (form.dataset.mode === 'create') await roomClient.create(name, state);
     else await roomClient.join(form.elements.code.value.trim(), name);
-    $('modal').close(); toast(isHost() ? `房间 ${roomClient.session.code} 已创建，邀请朋友加入吧` : '已加入房间，等待游戏主持人操作');
-  } catch (error) { $('room-form-error').textContent = error.message; }
+    if (form.isConnected) $('modal').close();
+    toast(isHost() ? `房间 ${roomLabel(roomClient.session.code)} 已创建，邀请朋友加入吧` : '已加入房间，等待游戏主持人操作');
+  } catch (error) { render(); if (form.isConnected) errorMessage.textContent = error.message; else toast(error.message); }
   finally { busy = false; updateActionButtons(); if (form.isConnected) form.querySelector('[type="submit"]').disabled = false; }
 });
 $('invite-button').addEventListener('click', async () => {
   if (!inRoom() || !isHost()) return;
   try { await navigator.clipboard.writeText(inviteLink()); toast('邀请链接已复制，发给朋友即可加入'); }
-  catch { openModal(`<h2 class="modal-title" id="modal-title">邀请朋友加入</h2><p class="modal-copy">房间号：${roomClient.session.code}</p><label class="room-field">邀请链接<input readonly id="invite-link" value="${escapeHtml(inviteLink())}"></label><div class="modal-actions"><button class="secondary-button" data-modal="cancel">完成</button></div>`); $('invite-link').select(); }
+  catch { openModal(`<h2 class="modal-title" id="modal-title">邀请朋友加入</h2><p class="modal-copy">完整房间码：${escapeHtml(roomClient.session.code)}</p><label class="room-field">邀请链接<input readonly id="invite-link" value="${escapeHtml(inviteLink())}"></label><div class="modal-actions"><button class="secondary-button" data-modal="cancel">完成</button></div>`); $('invite-link').select(); }
 });
 $('leave-room-button').addEventListener('click', () => {
   if (!inRoom()) return;
@@ -275,7 +280,7 @@ function updateSoundButton() {
   $('sound-button').setAttribute('aria-pressed', String(soundEnabled));
 }
 $('help-button').addEventListener('click', () => {
-  openModal(`<h2 class="modal-title" id="modal-title">一起玩番茄绕口令</h2><ol class="rules-list"><li><span class="rule-number">01</span><div><strong>创建房间，邀请朋友</strong><p>创建者是游戏主持人，可复制邀请链接或分享 6 位房间号。房间最多 6 人，玩家看到同一桌牌。</p></div></li><li><span class="rule-number">02</span><div><strong>主持人操作，大家一起念</strong><p>只有游戏主持人可以抽牌、投骰子、洗牌、移除卡牌、切换方向与重置。其他玩家只能观看牌局和退出房间。</p></div></li><li><span class="rule-number">03</span><div><strong>方向手动切，卡牌自动回收</strong><p>在「舌头热身区」点击从左往右或从右往左。白色箭头不自动改变方向。牌堆抽空后，移除区的牌自动洗回；抽牌跨过末尾也会继续抽足。</p></div></li></ol><p class="rules-footnote">本地模式可直接玩，不用创建房间。房间内刷新可恢复身份；主持人退出会结束房间。服务器重启或房间 24 小时无牌局及人员操作后，房间会清空。<br>Space 抽牌 · R 投骰子。牌型与骰面配比为模拟配置。</p><div class="modal-actions"><button class="primary-button" data-modal="cancel">知道啦，开玩！</button></div>`);
+  openModal(`<h2 class="modal-title" id="modal-title">一起玩番茄绕口令</h2><ol class="rules-list"><li><span class="rule-number">01</span><div><strong>创建房间，邀请朋友</strong><p>创建者是游戏主持人，可复制邀请链接发给朋友。也可粘贴完整房间码加入。房间最多 6 人，玩家看到同一桌牌。</p></div></li><li><span class="rule-number">02</span><div><strong>主持人操作，大家一起念</strong><p>只有游戏主持人可以抽牌、投骰子、洗牌、移除卡牌、切换方向与重置。其他玩家只能观看牌局和退出房间。</p></div></li><li><span class="rule-number">03</span><div><strong>方向手动切，卡牌自动回收</strong><p>在「舌头热身区」点击从左往右或从右往左。白色箭头不自动改变方向。牌堆抽空后，移除区的牌自动洗回；抽牌跨过末尾也会继续抽足。</p></div></li></ol><p class="rules-footnote">本地模式可直接玩，不用创建房间。联机时请保持游戏页面打开；同一标签页刷新可恢复身份与牌局。主持人暂时离线时玩家等待重连，主持人主动退出会结束房间。<br>Space 抽牌 · R 投骰子。牌型与骰面配比为模拟配置。</p><div class="modal-actions"><button class="primary-button" data-modal="cancel">知道啦，开玩！</button></div>`);
 });
 $('discard-button').addEventListener('click', () => {
   openModal(`<h2 class="modal-title" id="modal-title">已移除的番茄 · ${state.discarded.length}</h2><p class="modal-copy">牌堆抽空后，这些牌会自动洗回牌堆。</p>${state.discarded.length ? `<div class="discard-list">${state.discarded.map((card) => `<span class="discard-chip">${icon(CARD_TYPES[card.type].art)}${CARD_TYPES[card.type].word}${card.reverse ? ' ↶' : ''}</span>`).join('')}</div>` : '<p class="modal-empty">这里暂时没有卡牌。</p>'}<div class="modal-actions"><button class="secondary-button" data-modal="cancel">回到桌面</button></div>`);
@@ -297,4 +302,4 @@ updateSoundButton(); render();
 await roomClient.resume();
 restoring = false; render();
 const invitedCode = new URLSearchParams(location.hash.slice(1)).get('room');
-if (!inRoom() && /^\d{6}$/.test(invitedCode)) roomForm('join', invitedCode);
+if (!inRoom() && parseRoomCode(invitedCode)) roomForm('join', invitedCode);

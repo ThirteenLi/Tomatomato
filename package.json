@@ -5,11 +5,16 @@
   "description": "手机与桌面均可玩的 Tomatomato H5 桌游模拟器",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "start": "node server.mjs",
     "dev": "node --watch server.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "build:vendor": "node scripts/build-vendor.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.0",
+    "trystero": "0.27.0"
   }
 }
