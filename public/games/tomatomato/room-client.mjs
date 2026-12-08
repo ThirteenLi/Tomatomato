@@ -1,17 +1,38 @@
 import { createCards, isValidState, performAction, randomInt, TOTAL_CARDS } from './game.mjs';
 
 const SESSION_KEY = 'tomatomato-p2p-session-v1';
+export const GAME_ID = 'tomatomato';
+// Each game owns a distinct transport namespace. Keep this value for existing rooms.
 const APP_ID = 'ThirteenLi/Tomatomato/p2p-v1';
 const ROOM_CODE = /^[1-9]\d{5}~[\w-]{22}$/;
-const loadTrystero = () => import('./vendor/trystero.mjs');
+const INVALID_INVITATION = '请粘贴朋友分享的邀请链接或完整房间码';
+const OTHER_GAME_INVITATION = '这个邀请属于其他游戏，请返回大厅进入对应游戏';
+const loadTrystero = () => import('../../vendor/trystero.mjs');
 const clone = (value) => structuredClone(value);
 
-export function parseRoomCode(value) {
-  let code = String(value || '').trim();
-  if (code.includes('#')) code = new URLSearchParams(code.slice(code.indexOf('#') + 1)).get('room') || '';
-  return ROOM_CODE.test(code) ? code : null;
+export function parseRoomInvitation(value) {
+  const input = String(value || '').trim();
+  if (ROOM_CODE.test(input)) return { code: input, error: null };
+  if (!input.includes('#')) return { code: null, error: INVALID_INVITATION };
+  try {
+    const url = new URL(input, 'https://invitation.invalid/');
+    if (!['http:', 'https:'].includes(url.protocol)) return { code: null, error: INVALID_INVITATION };
+    const params = new URLSearchParams(url.hash.slice(1));
+    const declaredGames = [...url.searchParams.getAll('game'), ...params.getAll('game')];
+    const pathname = decodeURIComponent(url.pathname);
+    const gamePath = [...pathname.matchAll(/(?:^|\/)games\/([^/]+)(?=\/|$)/g)].at(-1);
+    // Legacy invites used the site root, including deployments below a subdirectory.
+    const legacyPath = pathname.endsWith('/') || pathname.endsWith('/index.html');
+    if (declaredGames.some((game) => game !== GAME_ID) || gamePath && gamePath[1] !== GAME_ID || !gamePath && !legacyPath) {
+      return { code: null, error: OTHER_GAME_INVITATION };
+    }
+    const code = params.get('room');
+    return params.getAll('room').length === 1 && ROOM_CODE.test(code) ? { code, error: null } : { code: null, error: INVALID_INVITATION };
+  } catch { return { code: null, error: INVALID_INVITATION }; }
 }
 
+export function parseRoomCode(value) { return parseRoomInvitation(value).code; }
+export function roomInviteHash(code) { return `#game=${GAME_ID}&room=${encodeURIComponent(code)}`; }
 export function roomLabel(code) { return code.split('~')[0]; }
 
 // Validate the public table without sending the host's hidden deck order.
@@ -53,8 +74,8 @@ export class RoomClient {
   }
 
   async join(value, name) {
-    const code = parseRoomCode(value);
-    if (!code) throw new Error('请粘贴朋友分享的邀请链接或完整房间码');
+    const { code, error } = parseRoomInvitation(value);
+    if (!code) throw new Error(error);
     await this.connect({ code, name, role: 'player' });
   }
 

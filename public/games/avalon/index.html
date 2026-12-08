@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f3ec">
+  <meta name="description" content="和朋友在线玩阿瓦隆：配置角色、秘密身份、组队表决、执行任务与刺杀，圆桌记录全程保留。">
+  <title>阿瓦隆 · 圆桌上的秘密</title>
+  <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./match.css">
+  <link rel="stylesheet" href="./results.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-left"><a class="back-link" href="../../index.html" id="hall-link">← <span>返回大厅</span></a><span class="header-divider"></span><a class="brand" href="./index.html"><img src="./assets/favicon.svg" alt="" width="31" height="35"><span>AVALON<small>阿瓦隆 · 圆桌大厅</small></span></a></div>
+    <div class="header-right"><span class="connection-status" id="connection-status"><i></i>尚未进入房间</span><button class="profile-button" id="profile-button" aria-label="修改昵称和头像"><span id="header-avatar">🦊</span><span id="header-name">选择你的身份</span><span class="profile-edit" aria-hidden="true">⌄</span></button><button class="quiet-button leave-room" id="leave-button" hidden>退出房间</button></div>
+  </header>
+
+  <main class="main-shell">
+    <section class="page-intro"><div><p class="eyebrow"><span></span> THE ROUND TABLE IS CALLING</p><h1>阿瓦隆，<em>圆桌集结。</em></h1><p class="intro-copy">忠诚藏在心里，故事从入座开始。叫上朋友，一起踏入迷雾。</p></div><div class="intro-meta"><span>✦ 身份推理</span><span>5 – 10 位冒险者</span><span>微信语音，自在畅聊</span></div></section>
+
+    <section class="room-toolbar" aria-label="房间信息"><div class="toolbar-main"><span class="lobby-badge" id="phase-badge">准备大厅</span><span class="room-code-label">房间号 <strong id="room-code">— — — — — —</strong></span><span class="toolbar-divider"></span><span class="room-occupancy" id="room-occupancy">创建一张属于你们的圆桌</span></div><div class="room-entry" id="room-entry"><button class="quiet-button" id="join-button">加入房间</button><button class="primary-button small" id="create-button"><span aria-hidden="true">＋</span> 创建房间</button></div><button class="invite-button" id="invite-button" hidden><span aria-hidden="true">↗</span> 邀请朋友</button></section>
+
+    <section id="stage-banner" class="stage-banner" aria-live="polite" hidden></section>
+    <nav id="match-controls" class="match-controls" aria-label="对局管理" hidden><button id="latest-result-button" class="quiet-button" disabled>查看最近结果</button><div id="host-match-controls" hidden><button id="reset-match-button" class="quiet-button">返回准备区</button><button id="restart-match-button" class="restart-button">↻ 重新开始游戏</button></div></nav>
+
+    <div class="table-layout">
+      <aside class="seat-column seat-column-left" id="seats-left" aria-label="左侧座位"></aside>
+
+      <div class="table-center">
+        <section id="match-panel" class="match-panel" aria-label="本阶段操作" hidden></section>
+        <section class="settings-panel" id="settings-panel" aria-labelledby="settings-title">
+          <div class="panel-heading"><div class="section-title"><span class="section-symbol" aria-hidden="true">⚜</span><h2 id="settings-title">圆桌设置</h2><span class="english-label">TABLE SETTINGS</span></div><span class="owner-note" id="owner-note">由房主配置</span></div>
+          <div class="settings-body">
+            <div class="player-setting"><div><h3>本局人数 <span id="player-count-label">5 人局</span></h3><p>选择人数，自动搭配双方阵营</p></div><div class="player-count-options" id="player-count-options" role="group" aria-label="游戏人数"></div></div>
+            <div class="bot-setting"><div><h3>机器人陪练 <span id="bot-count">0 位</span></h3><p id="bot-status">房主可添加机器人，人数不足也能体验完整对局。</p></div><div id="bot-controls" class="bot-controls" role="group" aria-label="机器人管理" hidden><button id="add-bot-button" class="preset-chip">＋ 添加机器人</button><button id="fill-bots-button" class="preset-chip">机器人补满</button><button id="clear-bots-button" class="preset-chip">移除全部</button><button id="bot-start-button" class="primary-button small" hidden>开始游戏 · 发身份 →</button></div></div>
+            <div class="presets-row"><span>快捷配置</span><div role="group" aria-label="角色预设"><button class="preset-chip" data-preset="standard">基础配置</button><button class="preset-chip" data-preset="classic">梅派经典</button><button class="preset-chip" data-preset="advanced">暗影进阶</button></div></div>
+            <div class="faction-heading"><span class="camp-label good-label"><i></i> 亚瑟阵营 <strong id="good-count">3</strong></span><span class="faction-caption">本局角色配置</span><span class="camp-label evil-label">莫德雷德阵营 <strong id="evil-count">2</strong><i></i></span></div>
+            <div class="faction-bar" aria-hidden="true"><span id="good-bar"></span><span id="evil-bar"></span></div>
+            <div class="role-cards" id="role-cards" aria-label="当前角色配置"></div>
+            <details class="special-roles" id="special-roles"><summary>自定义特殊角色 <span>展开配置 ＋</span></summary><div class="special-role-options" id="special-role-options" role="group" aria-label="特殊角色选择"></div><p>普通忠臣与爪牙自动补足人数。调整配置后，所有人需要重新准备。</p></details>
+          </div>
+          <div class="table-note"><span aria-hidden="true">♧</span><p>语音交给微信，圆桌交给这里。<span>入座后点击准备，等待房主开启冒险。</span></p></div>
+        </section>
+
+        <section id="history-panel" class="history-panel" aria-label="对局历史" hidden></section>
+        <section class="chat-panel" aria-labelledby="chat-title"><div class="panel-heading"><div class="section-title"><span class="chat-symbol" aria-hidden="true">☷</span><h2 id="chat-title">圆桌闲聊</h2><span class="english-label">THE TAVERN</span></div><span id="chat-status" class="owner-note">见面先打声招呼</span></div><div class="chat-messages" id="chat-messages" role="log" aria-label="房间聊天记录" aria-live="polite"><div class="chat-empty"><span aria-hidden="true">✧</span><p>圆桌已经备好，等待第一位冒险者。</p></div></div><form class="chat-form" id="chat-form"><label class="sr-only" for="chat-input">聊天消息</label><input id="chat-input" name="message" maxlength="200" placeholder="和圆桌上的朋友打个招呼…" autocomplete="off" disabled><span class="chat-input-hint">Enter 发送</span><button class="send-button" id="send-button" type="submit" aria-label="发送聊天消息" disabled>↑</button></form></section>
+      </div>
+
+      <aside class="seat-column seat-column-right" id="seats-right" aria-label="右侧座位"></aside>
+    </div>
+
+    <section class="bottom-bar" aria-label="准备与开始游戏"><div class="self-status"><span class="self-avatar" id="self-avatar">🦊</span><div><strong id="self-status-title">圆桌留了你的位置</strong><p id="self-status-copy">创建或加入房间，开始集结</p></div></div><div class="game-actions"><button class="quiet-button" id="stand-button" hidden>起身旁观</button><button class="ready-button" id="ready-button" hidden>我准备好了</button><div class="start-action" id="start-action" hidden><button class="primary-button" id="start-button">开启冒险 <span aria-hidden="true">→</span></button><span id="start-hint">等待玩家入座</span></div></div></section>
+    <section class="spectators-panel" aria-label="旁观玩家"><span class="spectators-label">旁观席 <strong id="spectator-count">0</strong></span><div class="spectator-list" id="spectators"><span class="spectator-placeholder">还没有旁观的朋友</span></div><span class="spectator-hint">点击空位即可加入圆桌</span></section>
+    <footer class="site-footer"><span>AVALON <i>✦</i> EVERY FACE HAS A STORY.</span><span>圆桌上的秘密 · <button id="rules-button">玩法与角色</button> · <a href="https://indieboardsandcards.com/our-games/the-resistance-avalon/" target="_blank" rel="noopener noreferrer">游戏资料 ↗</a></span></footer>
+  </main>
+
+  <dialog id="modal" aria-labelledby="modal-title"><button class="modal-close" id="modal-close" aria-label="关闭弹窗">×</button><div id="modal-content"></div></dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <noscript><div class="noscript">请开启 JavaScript 后进入阿瓦隆圆桌大厅。</div></noscript>
+</body>
+</html>

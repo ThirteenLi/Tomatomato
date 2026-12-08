@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCards, newGame, drawCards, removeCards, shuffle, rollDie, isValidState, readingOrder, performAction, DICE_FACES, TOTAL_CARDS } from '../public/game.mjs';
+import { createCards, newGame, drawCards, removeCards, shuffle, rollDie, isValidState, readingOrder, performAction, DICE_FACES, TOTAL_CARDS } from '../public/games/tomatomato/game.mjs';
 
 const stableRng = (max) => max - 1;
 

@@ -36,7 +36,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const host = process.env.HOST || '0.0.0.0';
   app.server.on('error', (error) => { console.error(error.code === 'EADDRINUSE' ? `端口 ${port} 已被占用，可使用 PORT=3001 npm start。` : error.message); process.exitCode = 1; });
   app.server.listen(port, host, () => {
-    console.log(`🍅 Tomatomato 静态联机版：http://localhost:${port}`);
+    console.log(`🎲 开桌 · 游戏小馆：http://localhost:${port}`);
     console.log('本地可开两个标签页测试；跨设备请部署 public/ 并使用 HTTPS 网址。');
   });
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { app.stop().then(() => process.exit(0)); });

@@ -144,4 +144,16 @@
   .reading-label { flex-wrap: wrap; gap: 7px; }
   .direction-switch button { font-size: 8px; padding: 4px 5px; }
 }
+.site-header { height: auto; min-height: 89px; flex-wrap: wrap; gap: 16px; padding-top: 16px; padding-bottom: 16px; }
+.header-brand { display: flex; align-items: center; gap: 18px; }
+.hall-link { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 8px 11px; border: 1px solid #dce3d2; border-radius: 7px; background: #eef1e7; color: #64765a; font-size: 12px; white-space: nowrap; }
+.hall-link:hover { background: #e3e9d9; color: var(--ink); }
+.hall-link[aria-disabled="true"] { opacity: .5; cursor: progress; }
+@media (max-width: 1200px) { .brand-caption, .brand-divider { display: none; } }
+@media (max-width: 740px) {
+  .header-brand { width: 100%; justify-content: space-between; gap: 10px; }
+  .header-brand .brand { width: auto; }
+  .hall-link { min-height: 36px; font-size: 11px; }
+}
+@media (max-width: 370px) { .hall-link { padding: 8px 9px; } .header-brand { gap: 8px; } }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

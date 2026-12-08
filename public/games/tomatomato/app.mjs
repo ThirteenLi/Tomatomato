@@ -1,5 +1,5 @@
 import { CARD_TYPES, TOTAL_CARDS, STORAGE_KEY, newGame, isValidState, readingOrder, performAction } from './game.mjs';
-import { RoomClient, parseRoomCode, roomLabel } from './room-client.mjs';
+import { RoomClient, parseRoomInvitation, roomInviteHash, roomLabel } from './room-client.mjs';
 
 const $ = (id) => document.getElementById(id);
 const icon = (name, className = 'small-icon') => `<svg class="${className}" aria-hidden="true"><use href="./assets/sprites.svg#${name}"/></svg>`;
@@ -93,7 +93,7 @@ function receiveRoom(snapshot) {
   state = { ...snapshot.game, deck: Array(snapshot.game.deckCount).fill(null) };
   if (first) {
     selected.clear(); undoSnapshot = undefined;
-    history.replaceState(null, '', `${location.pathname}${location.search}#room=${snapshot.code}`);
+    history.replaceState(null, '', `${location.pathname}${location.search}${roomInviteHash(snapshot.code)}`);
   }
   render(new Set(state.table.filter((card) => !previousIds.has(card.id)).map((card) => card.id)));
   if (changed && snapshot.lastAction) {
@@ -173,6 +173,7 @@ function updateActionButtons() {
   for (const button of document.querySelectorAll('.card-remove,.playing-card')) button.disabled = locked;
   $('create-room-button').disabled = $('join-room-button').disabled = busy || restoring;
   $('leave-room-button').disabled = busy || restoring;
+  $('hall-link').setAttribute('aria-disabled', String(busy || restoring));
 }
 async function dispatch(action) {
   if (busy || !canOperate()) return;
@@ -210,7 +211,7 @@ function roomForm(mode, code = '') {
   openModal(`<h2 class="modal-title" id="modal-title">${create ? '创建一桌，共享快乐' : '加入朋友的番茄桌'}</h2><p class="modal-copy">${create ? '你将成为游戏主持人，当前桌面会带入房间。其他玩家只能观看牌局和退出房间。' : '粘贴朋友发来的邀请链接或完整房间码，即可观看同一桌牌。请让房主保持游戏页面打开。'}</p><form id="room-form" data-mode="${mode}">${!create ? `<label class="room-field">邀请链接或完整房间码<input id="room-code-input" name="code" autocomplete="off" spellcheck="false" maxlength="2048" required placeholder="粘贴邀请链接或完整房间码" value="${escapeHtml(code)}"></label>` : ''}<label class="room-field">你的昵称<input id="room-name-input" name="name" maxlength="16" autocomplete="nickname" placeholder="${create ? '游戏主持人' : '玩家'}"></label><p class="room-form-error" id="room-form-error" role="alert"></p><div class="modal-actions"><button type="button" class="secondary-button" data-modal="cancel">取消</button><button class="primary-button" type="submit">${create ? '创建房间' : '加入房间'}${icon('arrow')}</button></div></form>`);
   $(create ? 'room-name-input' : 'room-code-input').focus();
 }
-function inviteLink() { return `${location.origin}${location.pathname}${location.search}#room=${roomClient.session.code}`; }
+function inviteLink() { return `${location.origin}${location.pathname}${location.search}${roomInviteHash(roomClient.session.code)}`; }
 $('create-room-button').addEventListener('click', () => roomForm('create'));
 $('join-room-button').addEventListener('click', () => roomForm('join'));
 $('modal').addEventListener('submit', async (event) => {
@@ -243,6 +244,22 @@ $('leave-room-button').addEventListener('click', () => {
   };
   if (isHost()) confirmAction('结束这桌联机游戏？', '你是游戏主持人，退出后会解散房间，所有玩家都将回到各自的本地桌面。', '结束并退出', leave);
   else leave();
+});
+$('hall-link').addEventListener('click', (event) => {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (busy || restoring) { event.preventDefault(); return; }
+  if (!inRoom()) return;
+  event.preventDefault();
+  const returnToHall = async () => {
+    busy = true; updateActionButtons();
+    try {
+      await roomClient.leave();
+      location.assign($('hall-link').href);
+    } catch (error) { toast(error.message); }
+    finally { busy = false; updateActionButtons(); }
+  };
+  if (isHost()) confirmAction('结束房间并返回大厅？', '你是游戏主持人，返回大厅会解散房间，其他玩家将回到各自的本地桌面。本地游戏进度会保留。', '结束并返回', returnToHall);
+  else returnToHall();
 });
 $('draw-button').addEventListener('click', () => dispatch({ type: 'draw', count: 1 }));
 $('deck-button').addEventListener('click', () => dispatch({ type: 'draw', count: 1 }));
@@ -299,7 +316,9 @@ document.addEventListener('keydown', (event) => {
   if (event.code === 'KeyR') { event.preventDefault(); dispatch({ type: 'roll' }); }
 });
 updateSoundButton(); render();
-await roomClient.resume();
+const invitation = parseRoomInvitation(location.href);
+const hasInvitation = new URLSearchParams(location.hash.slice(1)).has('room');
+if (!hasInvitation || invitation.code) await roomClient.resume();
 restoring = false; render();
-const invitedCode = new URLSearchParams(location.hash.slice(1)).get('room');
-if (!inRoom() && parseRoomCode(invitedCode)) roomForm('join', invitedCode);
+if (!inRoom() && invitation.code) roomForm('join', invitation.code);
+else if (hasInvitation && invitation.error) toast(invitation.error);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RoomClient, isValidRoomState, parseRoomCode } from '../public/room-client.mjs';
-import { newGame, drawCards, removeCards } from '../public/game.mjs';
+import { GAME_ID, RoomClient, isValidRoomState, parseRoomCode, parseRoomInvitation, roomInviteHash } from '../public/games/tomatomato/room-client.mjs';
+import { newGame, drawCards, removeCards } from '../public/games/tomatomato/game.mjs';
 
 const clone = (value) => structuredClone(value);
 const storage = () => {
@@ -24,6 +24,7 @@ function network() {
     importUserIdentity: async (key) => ({ userId: key }),
     roles: (options = {}) => options,
     joinRoom(config, baseCode) {
+      assert.equal(config.appId, 'ThirteenLi/Tomatomato/p2p-v1');
       const id = config.identity.userId;
       const code = baseCode.includes('~') ? baseCode : `${baseCode}~${id}`;
       const host = code.split('~')[1];
@@ -104,6 +105,52 @@ test('邀请链接解析且拒绝旧短号，状态校验拒绝伪造或泄露�
   assert.equal(isValidRoomState({ ...payload, game: { ...payload.game, deck } }), false);
   assert.equal(isValidRoomState({ ...payload, game: { ...payload.game, deckCount: 44 } }), false);
   assert.equal(isValidRoomState({ ...payload, game: { ...payload.game, table: [deck[0], deck[0]], deckCount: 43 } }), false);
+});
+
+test('本游戏邀请包含游戏标识，兼容完整房间码、旧网址与子目录部署', () => {
+  const code = '123456~abcdefghijklmnopqrstuv';
+  assert.equal(GAME_ID, 'tomatomato');
+  assert.equal(roomInviteHash(code), `#game=tomatomato&room=${code}`);
+  for (const value of [
+    code,
+    `https://game.example/#room=${code}`,
+    `https://game.example/index.html#room=${code}`,
+    `https://game.example/Tomatomato/#room=${code}`,
+    `https://game.example/Tomatomato/index.html#room=${code}`,
+    `https://game.example/games/tomatomato/index.html${roomInviteHash(code)}`,
+    `https://game.example/collection/games/tomatomato/index.html${roomInviteHash(code)}`,
+    `https://game.example/games/collection/games/tomatomato/index.html${roomInviteHash(code)}`,
+    `./games/tomatomato/index.html${roomInviteHash(code)}`,
+    `#game=tomatomato&room=${code}`,
+  ]) assert.equal(parseRoomCode(value), code, value);
+});
+
+test('其他游戏的标识与网址均不能作为番茄邀请，校验先于加载联机组件', async () => {
+  const code = '123456~abcdefghijklmnopqrstuv';
+  let loaded = false;
+  const instance = new RoomClient({
+    storage: storage(),
+    loadTransport: async () => { loaded = true; throw new Error('不应加载'); },
+  });
+  for (const value of [
+    `https://game.example/#game=chess&room=${code}`,
+    `https://game.example/games/chess/index.html#room=${code}`,
+    `https://game.example/collection/games/chess/#room=${code}`,
+    `https://game.example/games/chess/index.html#game=tomatomato&room=${code}`,
+    `https://game.example/games/tomatomato/index.html#game=chess&room=${code}`,
+    `https://game.example/games/tomatomato/index.html?game=chess#room=${code}`,
+    `https://game.example/chess.html#room=${code}`,
+    `https://game.example/games/%63hess/index.html#room=${code}`,
+    `#game=tomatomato&game=chess&room=${code}`,
+  ]) {
+    assert.equal(parseRoomCode(value), null, value);
+    assert.match(parseRoomInvitation(value).error, /属于其他游戏/);
+    await assert.rejects(instance.join(value, '朋友'), /属于其他游戏/);
+  }
+  assert.equal(loaded, false);
+  assert.equal(instance.session, null);
+  assert.equal(parseRoomCode(`javascript:alert(1)#room=${code}`), null);
+  assert.equal(parseRoomCode(`#game=tomatomato&room=${code}&room=${code}`), null);
 });
 
 test('只有房主可操作：同步回收、骰子、方向、移除与撤销；后加入获得当前桌面', async () => {

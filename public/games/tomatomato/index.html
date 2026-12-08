@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f8f7f2">
+  <meta name="description" content="把一桌番茄装进口袋。Tomatomato H5 桌游模拟器：抽牌、掷骰子、移除牌、洗牌与重新开局。">
+  <title>Tomatomato · 番茄开桌了</title>
+  <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <svg class="svg-defs" aria-hidden="true"><defs><filter id="paper-grain"><feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="3" stitchTiles="stitch"/><feColorMatrix type="saturate" values="0"/><feComponentTransfer><feFuncA type="linear" slope=".055"/></feComponentTransfer><feBlend in="SourceGraphic" mode="multiply"/></filter></defs></svg>
+  <header class="site-header">
+    <div class="header-brand"><a class="hall-link" id="hall-link" href="../../index.html"><span aria-hidden="true">←</span> 返回大厅</a><a class="brand" href="./index.html" aria-label="Tomatomato 游戏首页"><svg class="brand-tomato" aria-hidden="true"><use href="./assets/sprites.svg#tomato"/></svg><span class="brand-word">tomatomato<span class="brand-dot">®</span></span><span class="brand-divider"></span><span class="brand-caption">番茄桌游模拟器</span></a></div>
+    <nav class="header-actions" aria-label="游戏设置">
+      <button class="text-button help-button" id="help-button"><svg class="icon" aria-hidden="true"><use href="./assets/sprites.svg#help"/></svg><span>怎么玩</span></button>
+      <button class="icon-button" id="sound-button" aria-label="开启音效" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="./assets/sprites.svg#mute"/></svg></button>
+      <span class="nav-divider"></span>
+      <button class="text-button reset-button" id="reset-button" aria-label="重新开局"><svg class="icon" aria-hidden="true"><use href="./assets/sprites.svg#reset"/></svg><span>重新开局</span></button>
+      <div class="room-entry-actions" id="room-entry-actions"><button class="room-create-button" id="create-room-button">创建房间</button><button class="room-join-button" id="join-room-button">加入房间</button></div>
+      <div class="room-active-actions" id="room-active-actions" hidden><span class="header-room-code" id="header-room-code"></span><button class="room-join-button" id="leave-room-button">退出房间</button></div>
+    </nav>
+  </header>
+
+  <main class="main-shell">
+    <section class="intro" aria-labelledby="intro-title">
+      <div class="intro-copy"><p class="eyebrow"><span></span> THE LITTLE TOMATO CLUB</p><h1 id="intro-title">番茄开桌，<span>快乐上头。</span></h1><p class="intro-description">一摞卡牌，一颗骰子。叫上朋友，看看谁的舌头先打结。</p></div>
+      <div class="intro-art" aria-hidden="true"><span class="art-note">keep calm &<br>say tomato!</span><span class="art-spark spark-one">✳</span><svg class="hero-tomato tomato-one"><use href="./assets/sprites.svg#tomato"/></svg><svg class="hero-tomato tomato-two"><use href="./assets/sprites.svg#half"/></svg><span class="art-spark spark-two">✧</span></div>
+    </section>
+
+    <section class="room-banner" id="room-banner" aria-label="联机房间" hidden><div class="room-banner-main"><span class="room-badge" id="room-role"></span><strong id="room-number"></strong><span class="room-connection" id="room-connection"></span><button class="text-button" id="invite-button">复制邀请链接 ↗</button></div><div class="room-members" id="room-members"></div><p id="room-permission-hint"></p></section>
+    <div class="table-heading"><div class="table-label"><span class="live-dot"></span><h2>你的番茄小桌</h2><span class="table-label-en">LET'S PLAY</span></div><span class="save-status" id="save-status"><svg class="small-icon" aria-hidden="true"><use href="./assets/sprites.svg#check"/></svg>本局进度自动保存</span></div>
+
+    <div class="game-layout">
+      <aside class="tools-panel" aria-label="牌堆与骰子">
+        <section class="deck-section" aria-labelledby="deck-title">
+          <div class="section-heading"><h3 id="deck-title"><svg class="icon" aria-hidden="true"><use href="./assets/sprites.svg#cards"/></svg>待抽牌堆</h3><span class="count-label"><strong id="deck-count">45</strong> / 45</span></div>
+          <div class="deck-stage"><button class="deck-stack" id="deck-button" aria-label="从牌堆抽一张牌"><span class="deck-layer layer-back"></span><span class="deck-layer layer-middle"></span><span class="deck-back"><span class="deck-corner">T</span><span class="deck-decoration deco-one"></span><span class="deck-decoration deco-two"></span><span class="back-logo">toma<br>tomato<span>トマトマト</span></span><svg class="back-tomato" aria-hidden="true"><use href="./assets/sprites.svg#tomato"/></svg><span class="deck-corner corner-bottom">T</span></span></button><span class="deck-shadow"></span></div>
+          <p class="deck-hint" id="deck-hint">点击牌堆，翻开下一颗惊喜</p>
+          <button class="primary-button draw-button" id="draw-button"><svg class="icon" aria-hidden="true"><use href="./assets/sprites.svg#cards"/></svg><span>抽一张牌</span><kbd>Space</kbd></button>
+          <button class="shuffle-button" id="shuffle-button"><svg class="small-icon" aria-hidden="true"><use href="./assets/sprites.svg#shuffle"/></svg>重新洗牌</button>
+        </section>
+        <section class="dice-section" aria-labelledby="dice-title">
+          <div class="section-heading"><h3 id="dice-title"><svg class="icon" aria-hidden="true"><use href="./assets/sprites.svg#dice"/></svg>幸运骰子</h3><span class="tiny-label">1 – 3 点</span></div>
+          <div class="dice-row"><button class="die-button" id="die-button" aria-label="投掷骰子"><span class="die" data-value="1"><span class="pip p1"></span><span class="pip p2"></span><span class="pip p3"></span></span></button><div class="die-copy"><p id="die-result">好运，从这一掷开始</p><button class="text-button roll-button" id="roll-button">掷骰子<svg class="small-icon" aria-hidden="true"><use href="./assets/sprites.svg#arrow"/></svg></button><button class="text-button die-draw-button" id="die-draw-button" hidden>按点数抽牌</button></div></div>
+        </section>
+      </aside>
+
+      <section class="play-panel" aria-labelledby="play-title">
+        <div class="play-panel-header"><div><h3 id="play-title">桌面上的番茄<span class="table-count" id="table-count">0</span></h3><p id="table-caption">从左到右，一口气念完吧。</p></div><button class="clear-button" id="clear-button" disabled><svg class="small-icon" aria-hidden="true"><use href="./assets/sprites.svg#trash"/></svg><span>清空桌面</span></button></div>
+        <div class="table-surface" id="table-surface">
+          <div class="empty-state" id="empty-state"><div class="empty-cards" aria-hidden="true"><span class="empty-card empty-card-left"><svg><use href="./assets/sprites.svg#half"/></svg><span>MA</span></span><span class="empty-card empty-card-right"><svg><use href="./assets/sprites.svg#stem"/></svg><span>TO</span></span><span class="empty-card empty-card-center"><svg><use href="./assets/sprites.svg#tomato"/></svg><span>TOMATO</span></span><span class="empty-spark">✧</span></div><h4>第一颗番茄，等你翻开</h4><p>点击牌堆或「抽一张牌」，开始这场舌尖冒险。</p><span class="empty-tag"><span></span><span id="empty-deck-status">45 张卡牌已洗好，随时开玩</span></span></div>
+          <div class="cards-grid" id="cards-grid" role="list" aria-label="已抽出的牌，按抽取顺序排列"></div>
+        </div>
+        <div class="selection-bar" id="selection-bar" hidden><span id="selection-count"></span><div><button class="text-button" id="cancel-selection">取消选择</button><button class="remove-button" id="remove-selected"><svg class="small-icon" aria-hidden="true"><use href="./assets/sprites.svg#trash"/></svg>移除所选</button></div></div>
+        <div class="reading-area"><div class="reading-label"><svg class="small-icon" aria-hidden="true"><use href="./assets/sprites.svg#sound"/></svg><span>舌头热身区</span><div class="direction-switch" role="group" aria-label="阅读方向"><button id="direction-ltr" aria-pressed="true">从左往右 →</button><button id="direction-rtl" aria-pressed="false">← 从右往左</button></div></div><p class="reading-sequence placeholder" id="reading-sequence">TO · MA · TO · MA · TO …</p><p class="reading-hint" id="reading-hint">点击上方按钮手动切换阅读方向。</p></div>
+        <div class="play-panel-footer"><span><span class="status-dot"></span><span id="game-status">桌面就绪，等你出手</span></span><span id="table-operation-hint">点选卡牌后可批量移除</span></div>
+      </section>
+    </div>
+
+    <div class="under-table"><div class="game-counts"><span><i class="stat-dot stat-deck"></i>牌堆 <strong id="stat-deck">45</strong></span><span><i class="stat-dot stat-table"></i>桌面 <strong id="stat-table">0</strong></span><button id="discard-button" class="discard-button"><i class="stat-dot stat-discard"></i>已移除 <strong id="stat-discard">0</strong><span class="discard-arrow">↗</span></button></div><span class="shortcut-hint"><kbd>Space</kbd> 抽牌 <span>·</span> <kbd>R</kbd> 掷骰子</span></div>
+
+    <section class="quick-guide" aria-label="三步开始游戏"><div class="guide-item"><span class="guide-number">01</span><div><h3>掷一掷，抽几张</h3><p>骰子决定抽牌数，也可以逐张翻开。</p></div><svg class="guide-art" aria-hidden="true"><use href="./assets/sprites.svg#dice"/></svg></div><div class="guide-item"><span class="guide-number">02</span><div><h3>一口气，念到底</h3><p>顺着牌序大声念，别让舌头打结。</p></div><svg class="guide-art" aria-hidden="true"><use href="./assets/sprites.svg#sound"/></svg></div><div class="guide-item"><span class="guide-number">03</span><div><h3>想再来？随时开桌</h3><p>移除、洗牌、重新开局，都由你决定。</p></div><svg class="guide-art" aria-hidden="true"><use href="./assets/sprites.svg#reset"/></svg></div></section>
+  </main>
+
+  <footer class="site-footer"><span>MADE FOR GOOD TIMES <span class="footer-tomato">●</span> AND TANGLED TONGUES.</span><span>非官方桌游模拟器 · 灵感来自 Oink Games</span></footer>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <dialog id="modal" aria-labelledby="modal-title"><div class="modal-top"><span class="modal-eyebrow">THE LITTLE TOMATO CLUB</span><button class="icon-button" id="modal-close" aria-label="关闭弹窗"><svg class="icon" aria-hidden="true"><use href="./assets/sprites.svg#close"/></svg></button></div><div id="modal-content"></div></dialog>
+  <noscript><div class="noscript">请开启 JavaScript 后开始游戏。</div></noscript>
+</body>
+</html>
