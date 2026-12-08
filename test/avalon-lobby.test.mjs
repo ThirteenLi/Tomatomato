@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AVATARS, ROLES, TEAM_COUNTS, createLobby, validateLobby, applyLobbyAction, roleSummary, startEligibility, restartEligibility } from '../public/games/avalon/lobby.mjs';
+import { AVATARS, ROLES, TEAM_COUNTS, createLobby, validateLobby, applyLobbyAction, roleSummary, startEligibility, restartEligibility, settingsForPlayerCount } from '../public/games/avalon/lobby.mjs';
 
 const profile = (name = '梅林同学', avatar = 0) => ({ name, avatar });
 const initial = () => createLobby('host', profile());
@@ -68,6 +68,49 @@ test('只有房主可配置角色，角色占据对应阵营配额，配置变�
   assert.throws(() => action(state, 'host', 'settings', { playerCount: 5, specialRoles: ['merlin', 'assassin'] }), /先让.*起身/);
   assert.throws(() => roleSummary({ playerCount: 5, specialRoles: ['merlin', 'merlin'] }), /配置不合法/);
   assert.throws(() => roleSummary({ playerCount: 4, specialRoles: [] }), /配置不合法/);
+});
+
+test('降低人数自动裁剪超额特职，优先保留梅林、刺客与派西维尔莫甘娜组合', () => {
+  const settings = { playerCount: 10, specialRoles: ['merlin', 'percival', 'morgana', 'assassin', 'mordred', 'oberon'] };
+  const seven = settingsForPlayerCount(settings, 7);
+  assert.deepEqual(seven, { playerCount: 7, specialRoles: ['merlin', 'percival', 'morgana', 'assassin', 'mordred'] });
+  const five = settingsForPlayerCount(seven, 5);
+  assert.deepEqual(five, { playerCount: 5, specialRoles: ['merlin', 'percival', 'morgana', 'assassin'] });
+  assert.equal(roleSummary(five).total, 5);
+  assert.deepEqual(settings.specialRoles, ['merlin', 'percival', 'morgana', 'assassin', 'mordred', 'oberon']);
+  assert.deepEqual(settingsForPlayerCount(five, 10), { ...five, playerCount: 10 });
+  assert.throws(() => settingsForPlayerCount(settings, 4), /人数/);
+  assert.throws(() => settingsForPlayerCount({ playerCount: 5, specialRoles: ['assassin', 'morgana', 'mordred'] }, 6), /配置/);
+});
+
+test('连续配置通知合并为最新人数和角色，玩家聊天或其他系统消息将通知分开', () => {
+  let state = action(initial(), 'host', 'settings', { playerCount: 7, specialRoles: ['merlin', 'assassin', 'mordred'] });
+  const noticeId = state.chat.at(-1).id;
+  state = action(state, 'host', 'settings', { playerCount: 6, specialRoles: ['merlin', 'percival', 'morgana', 'assassin'] });
+  assert.equal(state.chat.length, 2);
+  assert.equal(state.chat.at(-1).id, noticeId);
+  assert.match(state.chat.at(-1).text, /6 人局/);
+  for (const name of ['梅林', '派西维尔', '莫甘娜', '刺客']) assert.ok(state.chat.at(-1).text.includes(name));
+  assert.equal(state.chat.at(-1).text.includes('莫德雷德'), false);
+  state = action(state, 'host', 'chat', { text: '这局用新角色' });
+  state = action(state, 'host', 'settings', { playerCount: 5, specialRoles: ['merlin', 'assassin'] });
+  assert.equal(state.chat.length, 4);
+  assert.equal(state.chat.at(-2).text, '这局用新角色');
+  state = action(state, 'host', 'ready', { ready: true });
+  state = action(state, 'host', 'settings', { playerCount: 6, specialRoles: [] });
+  assert.equal(state.chat.length, 6);
+  assert.match(state.chat.at(-1).text, /无特殊角色/);
+  assert.equal(validateLobby(state), true);
+});
+
+test('机器人补满后开局提示显示满员而非仅房主一人入座', () => {
+  const state = action(initial(), 'host', 'bot-fill');
+  const eligibility = startEligibility(state);
+  assert.equal(eligibility.canStart, true);
+  assert.equal(eligibility.solo, true);
+  assert.match(eligibility.reason, /机器人.*满员/);
+  assert.equal(eligibility.reason.includes('仅你一人入座'), false);
+  assert.equal(startEligibility(state, []).canStart, false);
 });
 
 test('正常开局必须满员、全员在线并准备，旁观者无需准备且不能代替房主开始', () => {

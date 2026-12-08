@@ -199,9 +199,12 @@ function advanceBots(match) {
     const assassinationCandidates = idsOf(match).filter((id) => id !== bot.id && !knownEvil.has(id));
     const legacyCandidates = assassinationCandidates.filter((id) => !humans.includes(id));
     const assassinationTarget = explicitBots ? assassinationCandidates[(match.players.indexOf(bot) + match.mission) % assassinationCandidates.length] : (legacyCandidates[0] ?? assassinationCandidates[0]);
+    const votingTeam = match.stage === 'opinion' ? (match.initialTeams[match.leaderId] ?? []) : match.finalTeam;
+    const includesKnownEvil = votingTeam.some((id) => knownEvil.has(id));
+    const approve = ownRole.camp === 'good' ? match.attempt === 5 || !includesKnownEvil : includesKnownEvil;
     const actions = {
       identity: { type: 'confirm-identity' }, proposal: { type: 'propose', team: defaultTeam }, team: { type: 'finalize-team', team: defaultTeam },
-      opinion: { type: 'opinion', approve: true }, approval: { type: 'approve', approve: true }, quest: { type: 'quest', vote: explicitBots && ownRole.camp === 'evil' ? 'fail' : 'success' }, result: { type: 'confirm-result' },
+      opinion: { type: 'opinion', approve }, approval: { type: 'approve', approve }, quest: { type: 'quest', vote: ownRole.camp === 'evil' ? 'fail' : 'success' }, result: { type: 'confirm-result' },
       assassination: { type: 'assassinate', targetId: assassinationTarget },
     };
     act(match, bot.id, actions[match.stage]);
@@ -239,7 +242,7 @@ export function privateView(lobby, playerId) {
     const other = role(match.roles[player.id]);
     if (ownRole.id === 'merlin' && other.camp === 'evil' && other.id !== 'mordred') labels.push({ playerId: player.id, text: '坏人', camp: 'evil' });
     else if (ownRole.id === 'percival' && ['merlin', 'morgana'].includes(other.id)) labels.push({ playerId: player.id, text: '梅 / 莫', camp: 'unknown' });
-    else if (ownRole.camp === 'evil' && ownRole.id !== 'oberon' && other.camp === 'evil' && other.id !== 'oberon') labels.push({ playerId: player.id, text: other.name, camp: 'evil', roleId: other.id });
+    else if (ownRole.camp === 'evil' && ownRole.id !== 'oberon' && other.camp === 'evil' && other.id !== 'oberon') labels.push({ playerId: player.id, text: '坏人', camp: 'evil' });
   }
   return { roleId: ownRole.id, labels, ownProposal: own(match.proposals, playerId) ? copy(match.proposals[playerId]) : null, ownOpinion: own(match.opinions, playerId) ? match.opinions[playerId] : null, ownApproval: own(match.approvals, playerId) ? match.approvals[playerId] : null, ownQuest: own(match.questVotes, playerId) ? match.questVotes[playerId] : null };
 }

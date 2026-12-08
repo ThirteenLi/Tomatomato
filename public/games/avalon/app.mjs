@@ -1,7 +1,8 @@
-import { AVATARS, ROLES, DEFAULT_SETTINGS, roleSummary, startEligibility, restartEligibility } from './lobby.mjs';
+import { AVATARS, ROLES, DEFAULT_SETTINGS, roleSummary, settingsForPlayerCount, startEligibility, restartEligibility } from './lobby.mjs';
 import { AvalonRoomClient, parseRoomInvitation, roomInviteHash, roomLabel } from './room-client.mjs';
 import { createMatchUI, STAGES } from './match-ui.mjs';
 import { createResultOverlay } from './result-overlay.mjs';
+import { createEggEffects } from './egg-effects.mjs';
 
 const $ = (id) => document.getElementById(id);
 const escape = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -41,7 +42,18 @@ const canConfigure = () => canAct() && isHost() && state().phase === 'waiting';
 const matchUI = createMatchUI({ action: act, changed: render });
 const resultOverlay = createResultOverlay({ action: act, canPresent: () => !busy && !restoring && !$('modal').open });
 
+const eggEffects = createEggEffects({
+  anchor: (playerId) => {
+    const seat = [...document.querySelectorAll('[data-player-id]')].find((node) => node.dataset.playerId === playerId);
+    const avatar = seat?.querySelector('.seat-avatar, .spectator-avatar') ?? (playerId === snapshot?.selfId ? $('self-avatar') : null);
+    if (!avatar) return null;
+    const rect = avatar.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  },
+});
+
 const client = new AvalonRoomClient({
+  onInteraction: (event) => eggEffects.play(event),
   onState: (value) => {
     snapshot = value;
     connected = value.connected;
@@ -58,7 +70,7 @@ const client = new AvalonRoomClient({
     if ($('modal').open) $('modal').close();
     render(); toast(message || '你已离开房间');
   },
-  onError: (message) => toast(message),
+  onError: (message) => { if (!connected) connectionMessage = message; toast(message); render(); },
 });
 
 function saveProfile(value) {
@@ -115,7 +127,9 @@ function renderSeats() {
     const labelClass = label?.roleId === 'merlin' ? ' merlin' : label?.roleId === 'percival' ? ' percival' : '';
     const labelText = label?.roleId === 'servant' ? '忠臣' : label?.roleId === 'minion' ? '爪牙' : label?.text;
     const labelIcon = label?.roleId === 'merlin' ? '✦' : label?.roleId === 'percival' ? '⚜' : label?.camp === 'unknown' ? '◈' : label?.camp === 'evil' ? '☾' : '◇';
-    return `<div ${mobilePosition} class="seat-card ${me ? 'self' : ''} ${seat.ready || done ? 'ready' : ''} ${!live ? 'offline' : ''}" aria-label="${index + 1} 号位，${escape(member.name)}，${member.bot ? '机器人，' : ''}${status}${me ? '，你' : ''}"><span class="seat-number">${number}</span>${member.id === snapshot?.hostId ? '<span class="seat-host">房主</span>' : member.bot ? '<span class="seat-host bot-badge">机器人</span>' : ''}<span class="seat-avatar" aria-hidden="true">${AVATARS[member.avatar]}${done ? '<span class="seat-done">✓</span>' : ''}</span><span class="seat-name" title="${escape(member.name)}">${escape(member.name)}${me ? '<span class="seat-you">你</span>' : ''}</span>${label ? `<span class="seat-role-label ${label.camp}${labelClass}" title="${escape(label.text)}"><i aria-hidden="true">${labelIcon}</i>${escape(labelText)}</span>` : ''}${match ? `<span class="seat-game-badges">${match.leaderId === member.id ? '<span>队长</span>' : ''}${match.finalTeam.includes(member.id) ? '<span class="team">出征</span>' : ''}</span>` : ''}<span class="seat-state"><i></i>${status}</span>${member.bot && isHost() && current.phase === 'waiting' ? `<button class="seat-bot-button remove" data-remove-bot="${index}" aria-label="移除 ${index + 1} 号位机器人" ${canConfigure() ? '' : 'disabled'}>移除</button>` : ''}</div>`;
+    const avatarContent = `<span aria-hidden="true">${AVATARS[member.avatar]}</span>${done ? '<span class="seat-done">✓</span>' : ''}`;
+    const avatarMarkup = me ? `<span class="seat-avatar">${avatarContent}</span>` : `<button class="seat-avatar seat-egg-target" data-egg-player="${escape(member.id)}" title="点击头像，砸个鸡蛋" aria-label="向 ${index + 1} 号位 ${escape(member.name)} 砸鸡蛋" ${canAct() ? '' : 'disabled'}>${avatarContent}</button>`;
+    return `<div ${mobilePosition} data-player-id="${escape(member.id)}" class="seat-card ${me ? 'self' : ''} ${seat.ready || done ? 'ready' : ''} ${!live ? 'offline' : ''}" aria-label="${index + 1} 号位，${escape(member.name)}，${member.bot ? '机器人，' : ''}${status}${me ? '，你' : ''}"><span class="seat-number">${number}</span>${member.id === snapshot?.hostId ? '<span class="seat-host">房主</span>' : member.bot ? '<span class="seat-host bot-badge">机器人</span>' : ''}${avatarMarkup}<span class="seat-name" title="${escape(member.name)}">${escape(member.name)}${me ? '<span class="seat-you">你</span>' : ''}</span>${label ? `<span class="seat-role-label ${label.camp}${labelClass}" title="${escape(label.text)}"><i aria-hidden="true">${labelIcon}</i>${escape(labelText)}</span>` : ''}${match ? `<span class="seat-game-badges">${match.leaderId === member.id ? '<span>队长</span>' : ''}${match.finalTeam.includes(member.id) ? '<span class="team">出征</span>' : ''}</span>` : ''}<span class="seat-state"><i></i>${status}</span>${member.bot && isHost() && current.phase === 'waiting' ? `<button class="seat-bot-button remove" data-remove-bot="${index}" aria-label="移除 ${index + 1} 号位机器人" ${canConfigure() ? '' : 'disabled'}>移除</button>` : ''}</div>`;
   });
   $('seats-left').innerHTML = html.filter((_, index) => index % 2 === 0).join('');
   $('seats-right').innerHTML = html.filter((_, index) => index % 2 === 1).join('');
@@ -147,12 +161,12 @@ function renderSettings() {
   $('clear-bots-button').disabled = !canConfigure() || bots.length === 0;
   $('bot-start-button').hidden = bots.length === 0;
   $('bot-start-button').disabled = !canConfigure() || !startEligibility(current, snapshot?.onlineIds).canStart;
-  $('bot-status').textContent = ownSeat() === -1 && isHost() ? '请先入座，再添加机器人陪你测试。' : bots.length ? '机器人自动准备、组队与投票；真人只需完成自己的操作。' : '房主可添加机器人，人数不足也能体验完整对局。';
+  $('bot-status').textContent = ownSeat() === -1 && isHost() ? '请先入座，再添加机器人陪你测试。' : bots.length ? '机器人根据身份线索表决、自动完成任务；真人只需完成自己的操作。' : '房主可添加机器人，人数不足也能体验完整对局。';
 }
 
 function renderChat() {
   const current = state();
-  const signature = `${snapshot?.code}:${current.chat.length}:${current.chat.at(-1)?.id}:${current.members.map((member) => `${member.id}:${member.avatar}`).join(',')}`;
+  const signature = `${snapshot?.code}:${current.chat.length}:${current.chat.at(-1)?.id}:${current.chat.at(-1)?.text}:${current.members.map((member) => `${member.id}:${member.avatar}`).join(',')}`;
   if (signature !== lastChatSignature) {
     const log = $('chat-messages');
     const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 45 || !lastChatSignature;
@@ -180,12 +194,20 @@ function render() {
   $('header-name').textContent = name || '选择你的身份';
   $('connection-status').innerHTML = `<i></i>${escape(restoring ? '正在恢复房间…' : connectionMessage)}`;
   $('connection-status').className = `connection-status ${connected ? 'connected' : snapshot ? 'reconnecting' : ''}`;
+  const recoverable = !!snapshot || !!client.savedSession();
+  $('connection-recovery').hidden = connected || !recoverable;
+  $('reconnect-button').disabled = busy || restoring || !!client.connecting;
+  $('reconnect-button').textContent = busy || restoring || client.connecting ? '连接中…' : '重新连接';
+  $('connection-recovery-copy').textContent = client.sessionConflict ? '这个房间身份已在另一个标签页使用，请在原标签页退出或关闭后重试。' : restoring || client.connecting ? '正在恢复连接，稍候即可继续本局。' : `${connectionMessage.replace(/[…。！？.]+$/u, '')}。可手动重新连接，继续原来的座位与对局。`;
   $('room-code').textContent = snapshot ? roomLabel(snapshot.code) : '— — — — — —';
   const botCount = current.match ? current.match.players.filter((player) => player.bot).length : (current.bots ?? []).length;
   $('room-occupancy').textContent = current.match ? `${current.match.players.length} 人局 · 任务 ${current.match.mission + 1} / 5${botCount ? ` · ${botCount} 位机器人` : ''}` : snapshot ? `${seated} / ${current.settings.playerCount} 已入座${botCount ? ` · ${botCount} 位机器人` : ''} · ${current.seats.filter((seat) => seat.ready).length} 人准备` : restoring ? '正在恢复你的圆桌…' : '创建一张属于你们的圆桌';
   $('phase-badge').textContent = current.match ? STAGES[current.match.stage]?.[0] : snapshot ? '等待玩家准备' : '准备大厅';
   $('phase-badge').classList.toggle('started', current.phase === 'started');
   $('room-entry').hidden = !!snapshot;
+  $('egg-sound-button').hidden = !snapshot;
+  $('egg-sound-button').textContent = eggEffects.isSoundEnabled() ? '♪ 互动音效开' : '♪ 互动音效关';
+  $('egg-sound-button').setAttribute('aria-pressed', String(eggEffects.isSoundEnabled()));
   $('invite-button').hidden = $('leave-button').hidden = !snapshot;
   $('invite-button').disabled = busy || restoring;
   $('leave-button').disabled = busy || restoring;
@@ -201,7 +223,8 @@ function render() {
   const ready = seat !== -1 && current.seats[seat].ready;
   $('ready-button').textContent = ready ? '✓ 已准备 · 取消' : '我准备好了';
   $('ready-button').setAttribute('aria-pressed', String(!!ready));
-  $('start-action').hidden = !isHost();
+  $('start-action').hidden = !isHost() || !!current.match;
+  document.querySelector('.game-actions').hidden = !!current.match;
   $('match-controls').hidden = !current.match;
   $('host-match-controls').hidden = !isHost();
   $('latest-result-button').disabled = !current.match || !current.match.history.some((entry) => ['opinion', 'approval', 'quest'].includes(entry.type));
@@ -224,7 +247,7 @@ function render() {
   }
   const spectators = current.members.filter((member) => !current.seats.some((entry) => entry.playerId === member.id));
   $('spectator-count').textContent = spectators.length;
-  $('spectators').innerHTML = spectators.length ? spectators.map((member) => `<span class="spectator-chip ${snapshot.onlineIds.includes(member.id) ? '' : 'offline'}"><span aria-hidden="true">${AVATARS[member.avatar]}</span>${escape(member.name)}${member.id === snapshot.selfId ? ' · 你' : ''}</span>`).join('') : '<span class="spectator-placeholder">还没有旁观的朋友</span>';
+  $('spectators').innerHTML = spectators.length ? spectators.map((member) => `<span data-player-id="${escape(member.id)}" class="spectator-chip ${snapshot.onlineIds.includes(member.id) ? '' : 'offline'}"><span class="spectator-avatar" aria-hidden="true">${AVATARS[member.avatar]}</span>${escape(member.name)}${member.id === snapshot.selfId ? ' · 你' : ''}</span>`).join('') : '<span class="spectator-placeholder">还没有旁观的朋友</span>';
   presentStage();
   const resultState = resultOverlay.render(snapshot);
   $('latest-result-button').disabled = !resultState.hasLatest;
@@ -303,6 +326,8 @@ $('modal').addEventListener('submit', async (event) => {
 });
 
 document.addEventListener('click', (event) => {
+  const egg = event.target.closest('[data-egg-player]');
+  if (egg && !egg.disabled && canAct()) client.sendEgg(egg.dataset.eggPlayer).catch((error) => toast(error.message));
   const seat = event.target.closest('[data-seat]');
   if (seat && !seat.disabled) act({ type: 'sit', seat: Number(seat.dataset.seat) });
   const addBot = event.target.closest('[data-add-bot]');
@@ -310,7 +335,13 @@ document.addEventListener('click', (event) => {
   const removeBot = event.target.closest('[data-remove-bot]');
   if (removeBot && !removeBot.disabled) act({ type: 'bot-remove', seat: Number(removeBot.dataset.removeBot) });
   const count = event.target.closest('[data-count]');
-  if (count && !count.disabled) act({ type: 'settings', playerCount: Number(count.dataset.count), specialRoles: [...state().settings.specialRoles] });
+  if (count && !count.disabled) {
+    const settings = settingsForPlayerCount(state().settings, Number(count.dataset.count));
+    const removed = state().settings.specialRoles.filter((id) => !settings.specialRoles.includes(id));
+    act({ type: 'settings', ...settings }).then((ok) => {
+      if (ok && removed.length) toast(`已按人数调整角色：移除${removed.map((id) => ROLES.find((role) => role.id === id).name).join('、')}`);
+    });
+  }
   const preset = event.target.closest('[data-preset]');
   if (preset && !preset.disabled) {
     const playerCount = preset.dataset.preset === 'advanced' ? Math.max(7, state().settings.playerCount) : state().settings.playerCount;
@@ -342,6 +373,15 @@ $('chat-form').addEventListener('submit', async (event) => {
 $('create-button').addEventListener('click', () => identityForm('create'));
 $('join-button').addEventListener('click', () => identityForm('join'));
 $('profile-button').addEventListener('click', () => identityForm('profile'));
+$('egg-sound-button').addEventListener('click', () => { eggEffects.toggleSound(); render(); });
+$('reconnect-button').addEventListener('click', async () => {
+  if (busy || restoring || client.connecting) return;
+  busy = true; render();
+  try {
+    if (await client.reconnect()) toast(connected ? '已重新连接，可以继续游戏' : '本局已恢复，等待网络连接后继续');
+  }
+  finally { busy = false; render(); }
+});
 $('stand-button').addEventListener('click', () => act({ type: 'stand' }));
 $('add-bot-button').addEventListener('click', () => {
   const seat = state().seats.findIndex((entry, index) => index < state().settings.playerCount && !entry.playerId);
@@ -399,7 +439,7 @@ function showRole(role) {
   openModal(`${art(role, 'role-detail-art')}<p class="modal-eyebrow">${role.enName}</p><h2 class="modal-title" id="modal-title">${role.name}</h2><span class="role-detail-camp ${role.camp}">${role.camp === 'good' ? '亚瑟阵营 · 正义' : '莫德雷德阵营 · 邪恶'}</span><p class="modal-copy">${role.description}</p><p class="role-explainer">这里展示的是本局的角色配置与规则介绍。每位玩家的具体身份不会在准备大厅公开。</p><div class="modal-actions"><button class="primary-button" data-close>回到圆桌</button></div>`);
 }
 $('rules-button').addEventListener('click', () => {
-  openModal(`<p class="modal-eyebrow">SECRETS OF THE ROUND TABLE</p><h2 class="modal-title" id="modal-title">圆桌上的冒险</h2><p class="modal-copy">5–10 人。队长先提初步队伍，全员表达意见后，队长决定最终队伍；正式表决严格过半赞成才出发。发车失败则换下一位队长，连续五次发车失败，邪恶获胜。</p><p class="role-explainer">任务中好人只能出成功，坏人可以出成功或失败。一张失败牌即可破坏任务；7–10 人局的第四次任务需要两张失败牌。三次任务失败则邪恶获胜；三次成功后，刺客还有一次寻找梅林的机会。任务牌始终匿名，组队表决在全员提交后公开。<br><br>本房间加入了「初步队伍 → 意见 → 最终队伍」环节。房主可在准备区添加机器人或一键补满，机器人自动准备与操作。它们是简单流程陪练：组队表决赞成，任务好人成功、坏人失败；不是复杂策略 AI。只坐一人时也可直接单人测试。语音讨论可使用微信。</p><div class="role-rules-list">${ROLES.map((role) => `<div class="role-rules-item">${art(role)}<div><strong>${role.name} · ${role.camp === 'good' ? '正义' : '邪恶'}</strong><p>${role.description}</p></div></div>`).join('')}</div><div class="modal-actions"><button class="primary-button" data-close>知道了，回圆桌</button></div>`);
+  openModal(`<p class="modal-eyebrow">SECRETS OF THE ROUND TABLE</p><h2 class="modal-title" id="modal-title">圆桌上的冒险</h2><p class="modal-copy">5–10 人。队长先提初步队伍，全员表达意见后，队长决定最终队伍；正式表决严格过半赞成才出发。发车失败则换下一位队长，连续五次发车失败，邪恶获胜。</p><p class="role-explainer">任务中好人只能出成功，坏人可以出成功或失败。一张失败牌即可破坏任务；7–10 人局的第四次任务需要两张失败牌。三次任务失败则邪恶获胜；三次成功后，刺客还有一次寻找梅林的机会。任务牌始终匿名，组队表决在全员提交后公开。<br><br>本房间加入了「初步队伍 → 意见 → 最终队伍」环节。房主可在准备区添加机器人或一键补满，机器人自动准备与操作。它们使用简单投票策略：好人避开已知坏人，坏人倾向让己方上车；第五次表决时好人避免否决直接判负。任务中好人成功、坏人失败。坏人互认只显示阵营，不显示同伴具体角色，奥伯伦与其他坏人互不相认。只坐一人时也可直接单人测试。语音讨论可使用微信。</p><div class="role-rules-list">${ROLES.map((role) => `<div class="role-rules-item">${art(role)}<div><strong>${role.name} · ${role.camp === 'good' ? '正义' : '邪恶'}</strong><p>${role.description}</p></div></div>`).join('')}</div><div class="modal-actions"><button class="primary-button" data-close>知道了，回圆桌</button></div>`);
 });
 $('modal-close').addEventListener('click', () => { if (!busy) $('modal').close(); });
 $('modal').addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
@@ -439,5 +479,5 @@ if (switchingRooms && snapshot) {
     } catch (error) { toast(error.message); }
     finally { busy = false; render(); }
   });
-} else if (!snapshot && invitation?.code) identityForm('join', invitationUrl);
+} else if (!snapshot && invitation?.code && (!savedSession || savedSession.code !== invitation.code)) identityForm('join', invitationUrl);
 else if (invitation?.error) toast(invitation.error);

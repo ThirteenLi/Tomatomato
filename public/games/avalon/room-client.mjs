@@ -4,9 +4,12 @@ import { privateView, projectLobby } from './game.mjs';
 export const GAME_ID = 'avalon';
 export const APP_ID = 'ThirteenLi/Avalon/lobby-v2';
 const SESSION_KEY = 'avalon-room-session-v1';
+const EGG_INTERVAL_MS = 80;
 const ROOM_CODE = /^[1-9]\d{5}~[\w-]{22}$/;
 const INVALID_INVITATION = '请粘贴阿瓦隆邀请链接或完整房间码';
 const OTHER_GAME_INVITATION = '这个邀请属于其他游戏，请返回大厅进入对应游戏';
+const SESSION_CONFLICT = '这个房间身份正在另一个标签页使用，请先在原标签页退出或关闭后重试';
+const invalidRecovery = (error) => /已结束房间|身份.*失败|身份.*一致|权限初始化失败|已离开此房间|连接已取消|房间已满/.test(error.message);
 const loadTrystero = () => import('../../vendor/trystero.mjs');
 const clone = (value) => structuredClone(value);
 const safeProfile = (profile) => ({ name: String(profile?.name || '').trim().slice(0, 16), avatar: profile?.avatar });
@@ -129,8 +132,9 @@ function migrateCheckpoint(state) {
 }
 
 export class AvalonRoomClient {
-  constructor({ onState = () => {}, onConnection = () => {}, onClosed = () => {}, onError = () => {}, loadTransport = loadTrystero, storage, joinTimeout = 25000 } = {}) {
-    Object.assign(this, { onState, onConnection, onClosed, onError, loadTransport, joinTimeout });
+  constructor({ onState = () => {}, onConnection = () => {}, onClosed = () => {}, onError = () => {}, onInteraction = () => {}, loadTransport = loadTrystero, storage, joinTimeout = 25000, createChannel, identityCheckMs = 180 } = {}) {
+    Object.assign(this, { onState, onConnection, onClosed, onError, onInteraction, loadTransport, joinTimeout, identityCheckMs });
+    this.createChannel = createChannel ?? (typeof window !== 'undefined' && typeof BroadcastChannel === 'function' ? () => new BroadcastChannel('avalon-active-identity-v1') : null);
     try { this.storage = storage ?? globalThis.sessionStorage; } catch { /* Room works without browser storage. */ }
     this.session = null;
     this.snapshot = null;
@@ -141,6 +145,48 @@ export class AvalonRoomClient {
     this.seenRequests = new Map();
     this.privatePayload = null;
     this.privateRequest = null;
+    this.sessionConflict = false;
+    this.eggTimes = new Map();
+  }
+
+  // Duplicating a browser tab may copy sessionStorage, including its identity.
+  // Query live tabs before importing that identity into a second transport.
+  async claimIdentity(userId) {
+    if (!this.createChannel || this.identityUserId === userId && this.identityClaimed) return;
+    this.releaseIdentity();
+    let channel;
+    try { channel = this.createChannel(); } catch { return; }
+    this.identityChannel = channel;
+    this.identityUserId = userId;
+    const nonce = globalThis.crypto.randomUUID();
+    let conflict = false;
+    channel.onmessage = ({ data }) => {
+      if (!data || data.userId !== userId) return;
+      if (data.type === 'query' && this.identityClaimed && typeof data.nonce === 'string') channel.postMessage({ type: 'busy', userId, nonce: data.nonce });
+      if (data.type === 'busy' && data.nonce === nonce) conflict = true;
+    };
+    channel.postMessage({ type: 'query', userId, nonce });
+    await new Promise((resolve) => { this.identityCheckTimer = setTimeout(resolve, this.identityCheckMs); this.resolveIdentityCheck = resolve; });
+    this.identityCheckTimer = null;
+    this.resolveIdentityCheck = null;
+    if (this.identityChannel !== channel) throw new Error('房间连接已取消');
+    if (conflict) {
+      this.releaseIdentity();
+      const error = new Error(SESSION_CONFLICT);
+      error.code = 'session-conflict';
+      throw error;
+    }
+    this.identityClaimed = true;
+  }
+
+  releaseIdentity() {
+    clearTimeout(this.identityCheckTimer);
+    this.resolveIdentityCheck?.();
+    this.resolveIdentityCheck = null;
+    this.identityChannel?.close();
+    this.identityChannel = null;
+    this.identityUserId = null;
+    this.identityClaimed = false;
   }
 
   savedSession() {
@@ -180,17 +226,44 @@ export class AvalonRoomClient {
     catch (error) {
       // A temporarily unavailable host must not turn a returning participant
       // into a new spectator by deleting their authenticated identity.
-      if (!this.session && !this.connecting && !/已结束房间|身份.*失败|身份.*一致|权限初始化失败|已离开此房间|连接已取消|房间已满/.test(error.message)) {
+      if (!this.session && !this.connecting && !invalidRecovery(error)) {
         try { this.storage?.setItem(SESSION_KEY, JSON.stringify(saved)); } catch { /* Recovery is optional. */ }
       }
       this.onError(error.message); return false;
     }
   }
 
+  async reconnect() {
+    if (this.connecting || this.reconnecting) return false;
+    let saved = this.session ? clone(this.session) : this.savedSession();
+    if (!saved) { this.onError('没有可恢复的房间，请创建或加入房间'); return false; }
+    this.reconnecting = true;
+    try {
+      // A host write may still be publishing or rolling back. Wait for its
+      // final checkpoint before replacing only the underlying connection.
+      const session = this.session;
+      if (session?.role === 'host') await this.queue;
+      if (session && this.session !== session) return false;
+      if (this.session) saved = clone(this.session);
+      const room = this.room;
+      this.forget({ clearStorage: false, keepIdentity: true });
+      await room?.leave().catch(() => {});
+      await this.connect(saved);
+      return true;
+    } catch (error) {
+      if (!this.session && !this.connecting && !invalidRecovery(error)) {
+        try { this.storage?.setItem(SESSION_KEY, JSON.stringify(saved)); } catch { /* Recovery is optional. */ }
+      }
+      this.onError(error.message);
+      return false;
+    } finally { this.reconnecting = false; }
+  }
+
   async connect(saved) {
     if (this.session || this.connecting) throw new Error('请先退出当前房间');
     if (typeof window !== 'undefined' && (!window.isSecureContext || !window.RTCPeerConnection)) throw new Error('联机需要 HTTPS 网址；本机测试请使用 localhost');
     const generation = ++this.generation;
+    this.sessionConflict = false;
     this.connecting = true;
     this.onConnection(false, saved.role === 'host' ? '正在创建阿瓦隆房间…' : '正在寻找房主…');
     const deadline = Date.now() + this.joinTimeout;
@@ -210,6 +283,7 @@ export class AvalonRoomClient {
     try {
       const transport = await wait(this.loadTransport());
       const identity = await wait(saved.key ? transport.importUserIdentity(saved.key) : transport.createUserIdentity());
+      await wait(this.claimIdentity(identity.userId));
       const random = new Uint32Array(1);
       globalThis.crypto.getRandomValues(random);
       room = transport.joinRoom({ appId: APP_ID, identity, maxUsers: 20, use: [transport.roles(saved.role === 'host' ? { selfAsAdmin: true } : {})] }, saved.code || String(100000 + random[0] % 900000));
@@ -249,6 +323,11 @@ export class AvalonRoomClient {
         if (this.session?.role !== 'host' || generation !== this.generation) return { ok: false, error: '只有房主可以处理房间操作' };
         return this.enqueue(() => this.handleRequest(request, context.userId));
       });
+      this.eggs = room.makeAction('lobby-eggs-v1');
+      this.eggs.onReceive(({ byteLength }) => byteLength <= 512);
+      this.eggs.onMessage((event, context) => {
+        if (generation === this.generation) this.receiveEgg(event, context?.userId);
+      });
       room.onUserJoin(() => { if (generation === this.generation) this.emit(); });
       room.onUserLeave(({ userId }) => {
         if (generation !== this.generation) return;
@@ -279,7 +358,10 @@ export class AvalonRoomClient {
       globalThis.addEventListener?.('offline', this.networkListener);
       this.emit();
     } catch (error) {
-      if (generation === this.generation) this.forget();
+      if (generation === this.generation) {
+        this.forget({ clearStorage: error.code !== 'session-conflict' });
+        this.sessionConflict = error.code === 'session-conflict';
+      }
       await room?.leave().catch(() => {});
       throw new Error(error.message || '房间连接失败，请重试');
     }
@@ -437,12 +519,49 @@ export class AvalonRoomClient {
   }
 
   async action(action) {
-    if (!this.session || this.connecting) throw new Error('请等待房间连接完成');
+    if (!this.session || this.connecting || this.reconnecting) throw new Error('请等待房间连接完成');
     const session = this.session, generation = this.generation;
     if (this.session.role === 'host') await this.enqueue(() => this.commit(this.selfId, action));
     else await this.sendRequest(action);
     if (this.session !== session || generation !== this.generation) throw new Error('房间已退出');
     if (action?.type === 'profile') { this.session.profile = safeProfile(action.profile); this.save(); }
+  }
+
+  interactionTarget(id) {
+    const state = this.payload?.state;
+    return validPlayerId(id) && !!state && [...state.members, ...(state.bots ?? []), ...(state.match?.players ?? [])].some((player) => player.id === id);
+  }
+
+  receiveEgg(event, senderId) {
+    if (!this.session || this.connecting || !this.snapshot?.connected || !event || typeof event !== 'object' || Array.isArray(event) || Object.keys(event).join() !== 'targetId') return false;
+    if (!this.interactionTarget(senderId) || senderId !== this.selfId && !Object.hasOwn(this.room.getUsers(), senderId) || event.targetId === senderId || !this.interactionTarget(event.targetId)) return false;
+    const now = Date.now();
+    if (now - (this.eggTimes.get(senderId) ?? -Infinity) < EGG_INTERVAL_MS) return false;
+    this.eggTimes.delete(senderId);
+    this.eggTimes.set(senderId, now);
+    if (this.eggTimes.size > 64) this.eggTimes.delete(this.eggTimes.keys().next().value);
+    this.onInteraction({ senderId, targetId: event.targetId });
+    return true;
+  }
+
+  async sendEgg(targetId) {
+    if (!this.session || this.connecting || this.reconnecting || this.eggPending || !this.snapshot?.connected || !this.eggs || targetId === this.selfId || !this.interactionTarget(targetId)) return false;
+    const now = Date.now();
+    if (now - (this.eggTimes.get(this.selfId) ?? -Infinity) < EGG_INTERVAL_MS) return false;
+    const generation = this.generation;
+    // Reserve the cooldown before awaiting transport so fast repeated clicks
+    // never queue a burst. Interactions stay outside the authoritative state.
+    this.eggTimes.set(this.selfId, now);
+    if (this.eggTimes.size > 64) this.eggTimes.delete(this.eggTimes.keys().next().value);
+    const pending = {};
+    this.eggPending = pending;
+    try {
+      this.onInteraction({ senderId: this.selfId, targetId });
+      await this.eggs.send({ targetId });
+      if (generation !== this.generation || !this.session) return false;
+      return true;
+    } catch { return false; }
+    finally { if (this.eggPending === pending) this.eggPending = null; }
   }
 
   async leave() {
@@ -487,7 +606,7 @@ export class AvalonRoomClient {
     this.onClosed(message);
   }
 
-  forget() {
+  forget({ clearStorage = true, keepIdentity = false } = {}) {
     this.generation++;
     this.connecting = false;
     globalThis.removeEventListener?.('online', this.networkListener);
@@ -500,9 +619,14 @@ export class AvalonRoomClient {
     this.privateRequest = null;
     this.room = null;
     this.requests = null;
+    this.eggs = null;
+    this.eggPending = null;
+    this.eggTimes.clear();
     this.resolveFirstState = null;
     this.rejectConnection = null;
     this.seenRequests.clear();
-    try { this.storage?.removeItem(SESSION_KEY); } catch { /* Optional storage. */ }
+    this.sessionConflict = false;
+    if (!keepIdentity) this.releaseIdentity();
+    if (clearStorage) try { this.storage?.removeItem(SESSION_KEY); } catch { /* Optional storage. */ }
   }
 }

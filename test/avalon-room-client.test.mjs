@@ -20,6 +20,7 @@ function network() {
   const rooms = new Map();
   const published = [];
   const requested = [];
+  const messages = [];
   let counter = 0;
   let failNext = false;
   let responseGate = null;
@@ -82,15 +83,25 @@ function network() {
             },
           };
         },
-        makeAction(namespace, config) {
-          assert.equal(config.kind, 'request');
-          assert.equal(config.roles, undefined, 'Player requests must not require a role certificate');
-          const handlers = { request: null, receive: null };
+        makeAction(namespace, config = {}) {
+          assert.equal(config.roles, undefined, 'Player actions must not require a role certificate');
+          const handlers = { request: null, receive: null, message: null };
           endpoint.actions.set(namespace, handlers);
           return {
             onReceive(handler) { handlers.receive = handler; },
             onRequest(handler) { handlers.request = handler; },
+            onMessage(handler) { handlers.message = handler; },
+            async send(value) {
+              assert.equal(namespace, 'lobby-eggs-v1');
+              messages.push({ actorId: id, value: clone(value) });
+              for (const peer of peers) if (peer !== endpoint) {
+                const receiver = peer.actions.get(namespace);
+                if (!receiver?.message || receiver.receive && !await receiver.receive({ byteLength: Buffer.byteLength(JSON.stringify(value)) })) continue;
+                receiver.message(clone(value), { userId: id, peerId: id });
+              }
+            },
             async request(value, options) {
+              assert.equal(config.kind, 'request');
               const target = [...peers].find((peer) => peer.id === options.target);
               const receiver = target?.actions.get(namespace);
               if (!receiver?.request) throw new Error('target unavailable');
@@ -118,7 +129,10 @@ function network() {
     },
   };
   return {
-    transport, published, requested, failPublish: (predicate = true) => { failNext = predicate; },
+    transport, published, requested, messages, failPublish: (predicate = true) => { failNext = predicate; },
+    injectEgg(receiverId, value, context) {
+      for (const peers of rooms.values()) for (const peer of peers) if (peer.id === receiverId) peer.actions.get('lobby-eggs-v1')?.message?.(value, context);
+    },
     deferResponse(predicate) {
       let started, release;
       const ready = new Promise((resolve) => { started = resolve; });
@@ -136,18 +150,32 @@ function network() {
   };
 }
 
-function client(net, saved = storage(), joinTimeout = 1000) {
-  const states = [], connections = [], errors = [], closed = [];
+function client(net, saved = storage(), joinTimeout = 1000, options = {}) {
+  const states = [], connections = [], errors = [], closed = [], interactions = [];
   const instance = new AvalonRoomClient({
-    storage: saved, joinTimeout, loadTransport: async () => net.transport,
+    ...options, storage: saved, joinTimeout, loadTransport: async () => net.transport,
     onState: (snapshot) => states.push(clone(snapshot)),
     onConnection: (online, message) => connections.push({ online, message }),
     onError: (message) => errors.push(message), onClosed: (message) => closed.push(message),
+    onInteraction: (event) => interactions.push(clone(event)),
   });
-  return { instance, states, connections, errors, closed, storage: saved };
+  return { instance, states, connections, errors, closed, interactions, storage: saved };
 }
 const profile = (name, avatar = 0) => ({ name, avatar });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function channels() {
+  const active = new Set();
+  return () => {
+    const channel = {
+      onmessage: null,
+      postMessage(data) { for (const other of active) if (other !== channel) queueMicrotask(() => { if (active.has(other)) other.onmessage?.({ data: clone(data) }); }); },
+      close() { active.delete(channel); },
+    };
+    active.add(channel);
+    return channel;
+  };
+}
 
 async function startedRoom(playerCount = 5, specialRoles = ['merlin', 'percival', 'assassin', 'morgana']) {
   const net = network();
@@ -166,6 +194,134 @@ async function startedRoom(playerCount = 5, specialRoles = ['merlin', 'percival'
   await settle();
   return { net, host, players, byId: (id) => players.find((entry) => entry.instance.selfId === id) };
 }
+
+test('手动重连保留真人角色、已确认状态和房主进度，不广播退房或结束', async () => {
+  const { net, host, players } = await startedRoom();
+  const guest = players[1];
+  await guest.instance.action({ type: 'confirm-identity' });
+  const checkpoint = clone(host.instance.session.state);
+  const guestId = guest.instance.selfId, guestRole = guest.instance.snapshot.privateView.roleId;
+  assert.equal(await host.instance.reconnect(), true);
+  await settle();
+  assert.deepEqual(host.instance.session.state, checkpoint);
+  assert.equal(await guest.instance.reconnect(), true);
+  assert.equal(guest.instance.selfId, guestId);
+  assert.equal(guest.instance.snapshot.privateView.roleId, guestRole);
+  assert.deepEqual(guest.instance.snapshot.state.match.doneIds, [guestId]);
+  assert.equal(net.published.some((value) => value.closed), false);
+  assert.equal(net.requested.some(({ value }) => value.action.type === 'leave'), false);
+  assert.deepEqual(host.closed, []);
+  assert.deepEqual(guest.closed, []);
+  await host.instance.leave();
+});
+
+test('房主重连等待已提交操作失败回滚，恢复存档不包含未成功发布的修改', async () => {
+  const net = network(), host = client(net);
+  await host.instance.create(profile('房主'));
+  const checkpoint = clone(host.instance.session.state);
+  const gate = net.deferPublish((value) => decodeRoomState(value).revision > checkpoint.revision, true);
+  const failed = assert.rejects(host.instance.action({ type: 'chat', text: '未成功发出' }), /失败/);
+  await gate.ready;
+  const reconnect = host.instance.reconnect();
+  await settle();
+  gate.release();
+  await failed;
+  assert.equal(await reconnect, true);
+  assert.deepEqual(host.instance.session.state, checkpoint);
+  assert.equal(net.published.some((value) => value.closed), false);
+  await host.instance.leave();
+});
+
+test('手动重连失败保留原身份可再次重试；未完成的票随房主进度恢复', async () => {
+  const { net, host, players } = await startedRoom();
+  const guest = players[1], guestId = guest.instance.selfId;
+  const roleId = guest.instance.snapshot.privateView.roleId;
+  const gate = net.deferResponse(({ actorId, value }) => actorId === guestId && value.action.type === 'confirm-identity');
+  const inFlight = assert.rejects(guest.instance.action({ type: 'confirm-identity' }), /已退出/);
+  await gate.ready;
+  assert.equal(await guest.instance.reconnect(), true);
+  gate.release();
+  await inFlight;
+  assert.equal(guest.instance.snapshot.state.match.doneIds.includes(guestId), true);
+  await host.instance.room.leave();
+  guest.instance.joinTimeout = 5;
+  assert.equal(await guest.instance.reconnect(), false);
+  assert.equal(guest.instance.savedSession().key, guestId);
+  assert.deepEqual(guest.closed, []);
+  const restored = client(net, host.storage);
+  assert.equal(await restored.instance.resume(), true);
+  guest.instance.joinTimeout = 1000;
+  assert.equal(await guest.instance.reconnect(), true);
+  assert.equal(guest.instance.selfId, guestId);
+  assert.equal(guest.instance.snapshot.privateView.roleId, roleId);
+  assert.equal(guest.instance.snapshot.state.match.doneIds.includes(guestId), true);
+  await restored.instance.leave();
+});
+
+test('同源重复身份在连接前被阻止，关闭旧连接后可恢复，不同身份可同时加入', async () => {
+  const net = network(), createChannel = channels();
+  const options = { createChannel, identityCheckMs: 2 };
+  const host = client(net, storage(), 1000, options);
+  await host.instance.create(profile('房主'));
+  const saved = JSON.stringify(host.instance.session);
+  const copiedStorage = storage(); copiedStorage.setItem('avalon-room-session-v1', saved);
+  const duplicate = client(net, copiedStorage, 1000, options);
+  assert.equal(await duplicate.instance.resume(), false);
+  assert.equal(duplicate.instance.sessionConflict, true);
+  assert.equal(copiedStorage.getItem('avalon-room-session-v1'), saved);
+  assert.match(duplicate.errors.at(-1), /标签页/);
+  assert.equal(host.instance.snapshot.connected, true);
+  const guest = client(net, storage(), 1000, options);
+  await guest.instance.join(host.instance.session.code, profile('独立玩家'));
+  assert.notEqual(guest.instance.selfId, host.instance.selfId);
+  const room = host.instance.room;
+  host.instance.forget({ clearStorage: false });
+  await room.leave();
+  assert.equal(await duplicate.instance.reconnect(), true);
+  assert.equal(duplicate.instance.sessionConflict, false);
+  assert.equal(duplicate.instance.session.key, JSON.parse(saved).key);
+  await duplicate.instance.leave();
+});
+
+test('鸡蛋消息独立广播、本地回显、限频且不改变房间存档；拒绝伪造和未知目标', async (t) => {
+  const net = network(), host = client(net), guest = client(net);
+  await host.instance.create(profile('房主'));
+  await guest.instance.join(host.instance.session.code, profile('玩家'));
+  await host.instance.action({ type: 'bot-add', seat: 1 });
+  await settle();
+  const checkpoint = clone(host.instance.session.state), writes = net.published.length, requests = net.requested.length;
+  const hostId = host.instance.selfId, guestId = guest.instance.selfId;
+  let now = Date.now();
+  const clock = t.mock.method(Date, 'now', () => now);
+  assert.equal(await guest.instance.sendEgg(hostId), true);
+  assert.deepEqual(host.interactions, [{ senderId: guestId, targetId: hostId }]);
+  assert.deepEqual(guest.interactions, host.interactions);
+  assert.equal(await guest.instance.sendEgg(hostId), false);
+  assert.equal(await host.instance.sendEgg(hostId), false);
+  assert.equal(await host.instance.sendEgg('unknown'), false);
+  assert.equal(await host.instance.sendEgg(checkpoint.bots[0].id), true);
+  assert.equal(net.published.length, writes);
+  assert.equal(net.requested.length, requests);
+  assert.deepEqual(host.instance.session.state, checkpoint);
+  assert.deepEqual(net.messages[0].value, { targetId: hostId });
+  now += 79;
+  assert.equal(await guest.instance.sendEgg(hostId), false);
+  now += 1;
+  assert.equal(await guest.instance.sendEgg(hostId), true);
+  assert.deepEqual(host.interactions.at(-1), { senderId: guestId, targetId: hostId });
+  assert.equal(guest.interactions.length, 3);
+  net.injectEgg(hostId, { targetId: hostId, senderId: hostId }, { userId: guestId });
+  net.injectEgg(hostId, { targetId: hostId }, { userId: 'unknown' });
+  net.injectEgg(hostId, { targetId: 'unknown' }, { userId: guestId });
+  for (let i = 0; i < 100; i++) net.injectEgg(hostId, { targetId: hostId }, { userId: guestId });
+  assert.equal(host.interactions.length, 3);
+  clock.mock.restore();
+  await guest.instance.reconnect();
+  assert.equal(await guest.instance.sendEgg(hostId), true);
+  assert.equal(guest.interactions.length, 4);
+  await host.instance.leave();
+  assert.equal(await guest.instance.sendEgg(hostId), false);
+});
 
 test('阿瓦隆拥有独立邀请和命名空间，拒绝番茄邀请及矛盾游戏标识', () => {
   const code = '123456~abcdefghijklmnopqrstuv';

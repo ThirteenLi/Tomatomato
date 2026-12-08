@@ -32,6 +32,8 @@ export function createMatchUI({ action, changed }) {
   const historyPanel = document.getElementById('history-panel');
   const role = () => ROLES.find((entry) => entry.id === snapshot?.privateView?.roleId);
   const player = (id) => snapshot?.state.match?.players.find((entry) => entry.id === id);
+  const knownAlly = (id) => snapshot?.privateView?.labels?.some((label) => label.playerId === id && label.camp === 'evil');
+  const canAssassinate = (id) => id !== snapshot?.selfId && !!player(id) && !knownAlly(id);
   const name = (id) => { const p = player(id); return p ? `${p.seat + 1}号 ${p.name}` : '未知玩家'; };
   const smallTeam = (ids = []) => `<div class="team-chips">${ids.map((id) => { const p = player(id); return `<span class="team-chip"><b>${p ? p.seat + 1 : '?'}</b>${escape(p?.name ?? '未知')}${id === snapshot.selfId ? ' · 你' : ''}</span>`; }).join('')}</div>`;
   const voteChips = (votes = {}) => `<div class="history-votes">${Object.entries(votes).map(([id, yes]) => `<span class="${yes ? 'yes' : 'no'}">${escape(name(id))}<b>${yes ? '赞成' : '反对'}</b></span>`).join('')}</div>`;
@@ -39,7 +41,10 @@ export function createMatchUI({ action, changed }) {
 
   function picker(match, assassination = false) {
     const max = assassination ? 1 : match.teamSize;
-    return `<div class="team-picker" role="group" aria-label="${assassination ? '选择刺杀目标' : '选择队伍成员'}">${match.players.filter((p) => !assassination || p.id !== snapshot.selfId).map((p) => `<button class="team-pick ${selection.includes(p.id) ? 'selected' : ''}" data-pick-player="${escape(p.id)}" aria-pressed="${selection.includes(p.id)}" ${!enabled ? 'disabled' : ''}><span>${AVATARS[p.avatar]}</span><strong>${p.seat + 1}号</strong><small>${escape(p.name)}</small><i aria-hidden="true">${selection.includes(p.id) ? '✓' : '＋'}</i></button>`).join('')}</div><p class="selection-count">已选 ${selection.length} / ${max} 人${assassination ? '' : ' · 可点击调整'}</p>`;
+    return `<div class="team-picker" role="group" aria-label="${assassination ? '选择刺杀目标' : '选择队伍成员'}">${match.players.filter((p) => !assassination || p.id !== snapshot.selfId).map((p) => {
+      const ally = assassination && knownAlly(p.id);
+      return `<button class="team-pick ${selection.includes(p.id) ? 'selected' : ''} ${ally ? 'known-ally' : ''}" data-pick-player="${escape(p.id)}" aria-pressed="${selection.includes(p.id)}" ${!enabled || ally ? 'disabled' : ''}><span>${AVATARS[p.avatar]}</span><strong>${p.seat + 1}号</strong><small>${escape(p.name)}</small><i aria-hidden="true">${ally ? '已知同伴' : selection.includes(p.id) ? '✓' : '＋'}</i></button>`;
+    }).join('')}</div><p class="selection-count">已选 ${selection.length} / ${max} 人${assassination ? '' : ' · 可点击调整'}</p>`;
   }
 
   function renderOperation(match, view) {
@@ -62,7 +67,7 @@ export function createMatchUI({ action, changed }) {
       case 'approval': return `<p class="operation-copy">${match.stage === 'opinion' ? '这次表态供队长参考，不计入发车失败次数。' : '赞成必须超过全体玩家的一半。平票也会发车失败。'}提交后不可修改。</p><div class="vote-actions">${button('✓ 赞成', match.stage === 'opinion' ? 'opinion' : 'approve', 'data-vote="yes"', false, 'success')}${button('× 反对', match.stage === 'opinion' ? 'opinion' : 'approve', 'data-vote="no"', false, 'danger')}</div>`;
       case 'quest': return `<p class="operation-copy">本次需要 ${match.failThreshold} 张失败牌才会失败。${role()?.camp === 'good' ? '你属于正义阵营，只能提交成功。' : '你属于邪恶阵营，可以选择隐藏自己或破坏任务。'}所有任务牌匿名结算。</p><div class="vote-actions">${button('✦ 任务成功', 'quest', 'data-vote="success"', false, 'success')}${button('☾ 任务失败', 'quest', 'data-vote="fail"', role()?.camp !== 'evil', 'danger')}</div>`;
       case 'result': return button('我已查看结果 · 继续 →', 'confirm-result', '', false, 'primary');
-      case 'assassination': return `<p class="operation-copy">你是刺客。选择你认为是梅林的玩家，确认后立即结算。</p>${picker(match, true)}${button('确认刺杀 →', 'assassinate', '', selection.length !== 1, 'danger')}`;
+      case 'assassination': return `<p class="operation-copy">你是刺客。选择你认为是梅林的玩家，确认后立即结算。已知邪恶同伴不可选，其余玩家均可选。</p>${picker(match, true)}${button('确认刺杀 →', 'assassinate', '', selection.length !== 1, 'danger')}`;
       default: return '';
     }
   }
@@ -107,6 +112,7 @@ export function createMatchUI({ action, changed }) {
       selectionKey = key;
       selection = match.stage === 'team' ? [...(match.initialTeams[match.leaderId] ?? [])] : [];
     }
+    if (match.stage === 'assassination') selection = selection.filter(canAssassinate);
     const [title, copy] = STAGES[match.stage] ?? ['', ''];
     const rejections = match.reason === 'five-rejected-teams' ? 5 : match.attempt - 1;
     const waiting = match.requiredIds.filter((id) => !match.doneIds.includes(id));
@@ -128,6 +134,7 @@ export function createMatchUI({ action, changed }) {
     if (pick && !pick.disabled) {
       const match = snapshot.state.match;
       const id = pick.dataset.pickPlayer;
+      if (match.stage === 'assassination' && !canAssassinate(id)) return;
       if (selection.includes(id)) selection = selection.filter((item) => item !== id);
       else if (match.stage === 'assassination') selection = [id];
       else if (selection.length < match.teamSize) selection.push(id);
@@ -139,7 +146,9 @@ export function createMatchUI({ action, changed }) {
     if (type === 'propose' || type === 'finalize-team') action({ type, team: [...selection] });
     else if (type === 'approve' || type === 'opinion') action({ type, approve: control.dataset.vote === 'yes' });
     else if (type === 'quest') action({ type, vote: control.dataset.vote });
-    else if (type === 'assassinate') action({ type, targetId: selection[0] });
+    else if (type === 'assassinate') {
+      if (selection.length === 1 && canAssassinate(selection[0])) action({ type, targetId: selection[0] });
+    }
     else action({ type });
   });
   return { render };

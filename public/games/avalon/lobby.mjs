@@ -45,6 +45,19 @@ function validSettings(settings) {
   return roles.filter((role) => role.camp === 'good').length <= good && roles.filter((role) => role.camp === 'evil').length <= evil;
 }
 
+export function settingsForPlayerCount(settings, playerCount) {
+  if (!validSettings(settings)) throw new Error('角色配置不合法，请检查人数与阵营配额');
+  if (!Number.isInteger(playerCount) || !own(TEAM_COUNTS, playerCount)) throw new Error('请选择 5–10 人局人数');
+  const priority = ['merlin', 'percival', 'assassin', 'morgana', 'mordred', 'oberon'];
+  const kept = new Set();
+  for (const [index, camp] of ['good', 'evil'].entries()) {
+    const available = ROLES.filter((role) => role.camp === camp && settings.specialRoles.includes(role.id));
+    available.sort((left, right) => priority.indexOf(left.id) - priority.indexOf(right.id));
+    for (const role of available.slice(0, TEAM_COUNTS[playerCount][index])) kept.add(role.id);
+  }
+  return { playerCount, specialRoles: settings.specialRoles.filter((id) => kept.has(id)) };
+}
+
 export function roleSummary(settings) {
   if (!validSettings(settings)) throw new Error('角色配置不合法，请检查人数与阵营配额');
   const [good, evil] = TEAM_COUNTS[settings.playerCount];
@@ -142,7 +155,7 @@ export function startEligibility(state, onlineIds = state.members.map((profile) 
   if (!humans.length) return { canStart: false, reason: '请至少让一位真人玩家入座', solo: false };
   const solo = humans.length === 1 && humans[0].playerId === state.hostId;
   if (botsOf(state).length && seated.length !== state.settings.playerCount) return { canStart: false, reason: `等待玩家入座或补齐机器人（${seated.length}/${state.settings.playerCount}）`, solo: false };
-  if (solo) return { canStart: online.has(state.hostId), reason: online.has(state.hostId) ? '仅你一人入座，可直接开始单人测试' : '等待房主连接', solo: true };
+  if (solo) return { canStart: online.has(state.hostId), reason: online.has(state.hostId) ? (botsOf(state).length ? '机器人已补齐，房间满员，可以开始游戏' : '仅你一人入座，可直接开始单人测试') : '等待房主连接', solo: true };
   if (seated.length !== state.settings.playerCount) return { canStart: false, reason: `等待玩家入座（${seated.length}/${state.settings.playerCount}）`, solo: false };
   if (humans.some((seat) => !online.has(seat.playerId))) return { canStart: false, reason: '等待离线玩家重新连接或起身', solo: false };
   const ready = seated.filter((seat) => seat.ready).length;
@@ -243,7 +256,11 @@ export function applyLobbyAction(state, actorId, action, onlineIds) {
         if (index >= settings.playerCount) { seat.playerId = null; seat.ready = false; }
         else seat.ready = isBot(next, seat.playerId);
       });
-      addMessage(next, actorId, `房主更新了 ${settings.playerCount} 人局角色配置，请重新准备。`);
+      const names = ROLES.filter((role) => settings.specialRoles.includes(role.id)).map((role) => role.name);
+      const text = `房主更新了 ${settings.playerCount} 人局配置：${names.join('、') || '无特殊角色'}。请重新准备。`;
+      const latest = next.chat.at(-1);
+      if (latest?.kind === 'system' && latest.playerId === actorId && latest.text.startsWith('房主更新了 ')) latest.text = text;
+      else addMessage(next, actorId, text);
       break;
     }
     case 'bot-add':

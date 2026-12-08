@@ -207,7 +207,12 @@ test('持续身份标签遵守梅林、派西维尔、莫德雷德和奥伯伦�
   assert.equal(percival.length, 2);
   assert.equal(percival.every((label) => label.camp === 'unknown' && !('roleId' in label)), true);
   const evil = view(ids.assassin);
-  assert.deepEqual(evil.labels.map((label) => label.roleId).sort(), ['assassin', 'morgana', 'mordred'].sort());
+  assert.deepEqual(evil.labels.find((label) => label.playerId === ids.assassin), { playerId: ids.assassin, text: '刺客', camp: 'evil', roleId: 'assassin' });
+  assert.deepEqual(evil.labels.filter((label) => label.playerId !== ids.assassin).sort((left, right) => left.playerId.localeCompare(right.playerId)), [ids.morgana, ids.mordred].sort().map((playerId) => ({ playerId, text: '坏人', camp: 'evil' })));
+  for (const evilId of [ids.morgana, ids.mordred]) {
+    assert.equal(view(evilId).labels.filter((label) => label.playerId !== evilId).every((label) => label.text === '坏人' && !('roleId' in label)), true);
+    assert.equal(view(evilId).labels.some((label) => label.playerId === ids.oberon), false);
+  }
   assert.deepEqual(view(ids.oberon).labels.map((label) => label.roleId), ['oberon']);
   assert.deepEqual(view('spectator'), { roleId: null, labels: [], ownProposal: null, ownOpinion: null, ownApproval: null, ownQuest: null });
   for (const key of ['roles', 'proposals', 'opinions', 'approvals', 'questVotes']) {
@@ -227,8 +232,9 @@ test('单人测试由虚拟骑士自动推进，房主可以连续体验完整�
   assert.equal(lobby.match.doneIds.length, 4);
   for (let guard = 0; guard < 50 && lobby.match.stage !== 'finished'; guard++) {
     const match = lobby.match;
+    const goodTeam = players(match).filter((id) => camp(match, id) === 'good').slice(0, match.teamSize);
     const stageActions = {
-      identity: ['confirm-identity'], proposal: ['propose', { team: players(match).slice(0, match.teamSize) }],
+      identity: ['confirm-identity'], proposal: ['propose', { team: goodTeam }],
       opinion: ['opinion', { approve: true }], team: ['finalize-team', { team: match.initialTeams.host }],
       approval: ['approve', { approve: true }], quest: ['quest', { vote: 'success' }], result: ['confirm-result'],
     };
@@ -239,8 +245,51 @@ test('单人测试由虚拟骑士自动推进，房主可以连续体验完整�
     assert.equal(validatePublicLobby(projectLobby(lobby)), true);
   }
   assert.equal(lobby.match.stage, 'finished');
-  assert.equal(lobby.match.winner, 'good');
-  assert.equal(lobby.match.results.length, 3);
+  assert.ok(['good', 'evil'].includes(lobby.match.winner));
+  assert.ok(lobby.match.results.length >= 3);
+});
+
+test('单人演示的邪恶测试骑士与显式机器人一致投任务失败', () => {
+  let state = lobbyAction(createLobby('host', { name: '测试房主', avatar: 0 }), 'host', 'start');
+  const evilBot = state.match.players.find((player) => player.bot && camp(state.match, player.id) === 'evil');
+  const team = ['host', evilBot.id];
+  state = lobbyAction(state, 'host', 'confirm-identity');
+  state = lobbyAction(state, 'host', 'propose', { team });
+  state = lobbyAction(state, 'host', 'opinion', { approve: true });
+  state = lobbyAction(state, 'host', 'finalize-team', { team });
+  state = lobbyAction(state, 'host', 'approve', { approve: true });
+  state = lobbyAction(state, 'host', 'quest', { vote: 'success' });
+  assert.equal(state.match.stage, 'result');
+  assert.equal(state.match.questVotes[evilBot.id], 'fail');
+  assert.equal(state.match.results[0].success, false);
+  assert.equal(state.match.results[0].fails, 1);
+  assert.equal('questVotes' in projectLobby(state).match, false);
+});
+
+test('机器人按自己的身份线索判断队伍，未知底牌不影响表态，末次否决时好人避免直接送败', () => {
+  const opinion = (botRole, teamRoles, attempt = 1) => {
+    let state = identities(match());
+    const botId = playerRole(state, botRole);
+    state.leaderId = players(state).find((id) => id !== botId);
+    state.requiredIds = [state.leaderId];
+    state.attempt = attempt;
+    state.players.find((player) => player.id === botId).bot = true;
+    const team = teamRoles.map((roleId) => playerRole(state, roleId));
+    state = action(state, state.leaderId, 'propose', { team });
+    return { state, botId, vote: state.opinions[botId] };
+  };
+  assert.equal(opinion('merlin', ['assassin', 'servant']).vote, false);
+  assert.equal(opinion('merlin', ['merlin', 'servant']).vote, true);
+  assert.equal(opinion('servant', ['assassin', 'merlin']).vote, true, '忠臣不能用底牌识别未知坏人');
+  assert.equal(opinion('assassin', ['assassin', 'servant']).vote, true);
+  assert.equal(opinion('assassin', ['minion', 'servant']).vote, true);
+  assert.equal(opinion('assassin', ['merlin', 'servant']).vote, false);
+  assert.equal(opinion('merlin', ['assassin', 'servant'], 5).vote, true);
+
+  let { state, botId } = opinion('merlin', ['assassin', 'servant']);
+  for (const id of state.requiredIds.filter((id) => id !== botId)) state = action(state, id, 'opinion', { approve: true });
+  state = action(state, state.leaderId, 'finalize-team', { team: [playerRole(state, 'assassin'), playerRole(state, 'servant')] });
+  assert.equal(state.approvals[botId], false, '正式队伍表决也使用相同线索');
 });
 
 test('进行中离开保留参与者身份以便重连，后来者仅旁观，房主可清空本局返回大厅', () => {
